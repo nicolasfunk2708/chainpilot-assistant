@@ -414,17 +414,21 @@ export default function ABCPage() {
 
   const displayRows = useMemo(() => (filterClass ? abcRows.filter((r) => r.cls === filterClass) : abcRows), [abcRows, filterClass])
 
+  const coerceAbc = (value: unknown): 'A' | 'B' | 'C' | null => {
+    return value === 'A' || value === 'B' || value === 'C' ? value : null
+  }
+
   useEffect(() => {
     if (typeof window === 'undefined') return
     const shared = readSharedParams()
     if (shared.abcFilter !== undefined) {
-      const next = shared.abcFilter ?? null
+      const next = coerceAbc(shared.abcFilter)
       setFilterClass((prev) => (prev === next ? prev : next))
     }
     setSharedHydrated(true)
     const unsubscribe = subscribeSharedParams((params) => {
       if (params.abcFilter !== undefined) {
-        const next = params.abcFilter ?? null
+        const next = coerceAbc(params.abcFilter)
         setFilterClass((prev) => (prev === next ? prev : next))
       }
     })

@@ -5,7 +5,8 @@
 
 'use client'
 
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useMemo, useRef, useState, useEffect } from 'react'
+import { readSharedParams, subscribeSharedParams } from '@/lib/sharedParams'
 
 // ---------------- LocalStorage utils ----------------
 const writeJSON = (k: string, v: any) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }
@@ -257,6 +258,13 @@ function validateUploadItem(item: UploadItem) {
 
 // ---------------- component ----------------
 export default function UploadPage() {
+  const sharedParamsRef = useRef(readSharedParams())
+  useEffect(() => {
+    const unsubscribe = subscribeSharedParams((next) => {
+      sharedParamsRef.current = next
+    })
+    return unsubscribe
+  }, [])
   const [items, setItems] = useState<UploadItem[]>([])
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string>('')
