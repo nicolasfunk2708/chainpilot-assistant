@@ -130,6 +130,17 @@ function dispatchCommand(cmd: AgentCommand) {
   }
 }
 
+function shouldAllowUiCommands(prompt: string) {
+  const p = prompt.trim().toLowerCase()
+  if (!p) return false
+  const commandVerbs = /(öffne|open|navigate|zeige|filter|setze|stell|justier|ändere|sortier|navigate|geh[e]?|set filter|set param)/
+  const questionMarkers = /(wer|was|warum|wieso|wie|wann|wieviel|wieviele|\?|erklär|erläut|hilfe|hilfe?)/ // heuristics
+  if (commandVerbs.test(p)) return true
+  if (questionMarkers.test(p)) return false
+  if (/^set\s+/.test(p) || /^zeige\s+/.test(p) || /^filtere\s+/.test(p)) return true
+  return false
+}
+
 export default function AgentProvider({ children }: { children: React.ReactNode }) {
   const run = useCallback(
     async (prompt: string, opts?: { sessionId?: string }) => {
@@ -143,16 +154,33 @@ export default function AgentProvider({ children }: { children: React.ReactNode 
         if (!res.ok) throw new Error('Agent endpoint error')
         const json = (await res.json()) as { summary: string; commands: AgentCommand[] }
 
-        for (const cmd of json.commands || []) dispatchCommand(cmd)
+        const allowUi = shouldAllowUiCommands(prompt)
+        const commands = (json.commands || []).filter((cmd) => {
+          if (!allowUi && (cmd.type === 'open' || cmd.type === 'setFilter' || cmd.type === 'setParam')) {
+            console.warn('[Kenny] Ignoriere UI-Command, da die Eingabe als Q&A erkannt wurde:', cmd)
+            return false
+          }
+          return true
+        })
 
-        const hasNotify = (json.commands || []).some((c) => c.type === 'notify')
+        for (const cmd of commands) {
+          try {
+            dispatchCommand(cmd)
+          } catch (err) {
+            console.warn('[Kenny] Command dispatch fehlgeschlagen:', cmd, err)
+          }
+        }
+
+        const hasNotify = commands.some((c) => c.type === 'notify')
         if (json.summary && !hasNotify) {
           window.dispatchEvent(new CustomEvent('cp:kenny:notify', {
             detail: { message: json.summary, cta: { href: '/abc', label: 'Zur Analyse' } },
           }))
         }
+        json.commands = commands
         return json
-      } catch {
+      } catch (error) {
+        console.warn('[Kenny] Agent call fehlgeschlagen:', error)
         window.dispatchEvent(new CustomEvent('cp:kenny:toast', {
           detail: { level: 'error', message: 'Kenny-Agent fehlgeschlagen.' },
         }))
@@ -169,7 +197,9 @@ export default function AgentProvider({ children }: { children: React.ReactNode 
       const detail: any = (e as CustomEvent).detail || {}
       const prompt: string =
         detail.prompt || 'Analysiere die aktuelle Lage und schlage die 3 wichtigsten nächsten Schritte vor.'
-      run(prompt, { sessionId: detail.sessionId }).catch(() => {})
+      run(prompt, { sessionId: detail.sessionId }).catch((err) => {
+        console.warn('[Kenny] Trigger via event fehlgeschlagen:', err)
+      })
     }
     window.addEventListener('cp:agent:run', handler as any)
     window.addEventListener('kenny:run', handler as any)
