@@ -376,30 +376,32 @@ export default function EOQPage() {
   useEffect(() => {
     if (typeof window === 'undefined') return
     const shared = readSharedParams()
-    if (typeof shared.serviceLevelPct === 'number') {
-      const nextServiceLevel = shared.serviceLevelPct
-      setServiceLevelPct((prev) => (prev === nextServiceLevel ? prev : nextServiceLevel))
+    if (typeof shared.serviceLevel === 'number') {
+      const nextPct = shared.serviceLevel * 100
+      setServiceLevelPct((prev) => (prev === nextPct ? prev : nextPct))
     }
     if (shared.supplier !== undefined) {
       const nextSupplier = shared.supplier ?? ''
       setSupplierFilter((prev) => (prev === nextSupplier ? prev : nextSupplier))
     }
     if (shared.abcFilter !== undefined) {
-      const nextAbc = shared.abcFilter ?? ''
+      const nextAbc = (shared.abcFilter as string | null) ?? ''
       setAbcFilter((prev) => (prev === nextAbc ? prev : nextAbc))
     }
     setSharedHydrated(true)
-    const unsubscribe = subscribeSharedParams((params) => {
-      if (typeof params.serviceLevelPct === 'number') {
-        const nextServiceLevel = params.serviceLevelPct
-        setServiceLevelPct((prev) => (prev === nextServiceLevel ? prev : nextServiceLevel))
+    const unsubscribe = subscribeSharedParams((next) => {
+      if (typeof next.serviceLevel === 'number') {
+        const pct = next.serviceLevel * 100
+        setServiceLevelPct((prev) => (prev === pct ? prev : pct))
+      } else if (next.serviceLevel === null) {
+        setServiceLevelPct((prev) => (prev === 95 ? prev : 95))
       }
-      if (params.supplier !== undefined) {
-        const supplierValue = params.supplier ?? ''
+      if (next.supplier !== undefined) {
+        const supplierValue = next.supplier ?? ''
         setSupplierFilter((prev) => (prev === supplierValue ? prev : supplierValue))
       }
-      if (params.abcFilter !== undefined) {
-        const filterValue = params.abcFilter ?? ''
+      if (next.abcFilter !== undefined) {
+        const filterValue = (next.abcFilter as string | null) ?? ''
         setAbcFilter((prev) => (prev === filterValue ? prev : filterValue))
       }
     })
@@ -417,7 +419,7 @@ useEffect(() => { writeJSON('cp.eoq.serviceLevelPct', serviceLevelPct) }, [servi
 useEffect(() => {
   if (!sharedHydrated) return
   writeSharedParams({
-    serviceLevelPct,
+    serviceLevel: serviceLevelPct / 100,
     supplier: supplierFilter ? supplierFilter : null,
     abcFilter: abcFilter ? (abcFilter as 'A' | 'B' | 'C') : null,
   })

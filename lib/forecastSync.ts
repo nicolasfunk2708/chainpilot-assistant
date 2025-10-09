@@ -42,3 +42,50 @@ export function onForecastConfigChanged(handler: (cfg: ForecastConfig | null) =>
     window.removeEventListener('storage', onStorage)
   }
 }
+
+type RecalculateOpts = {
+  delayMs?: number
+  simulateError?: boolean
+  onBusyChange?: (busy: boolean) => void
+  signal?: AbortSignal
+}
+
+export async function recalculateForecast(opts: RecalculateOpts = {}): Promise<{ ok: boolean }> {
+  const { delayMs = 450, simulateError = false, onBusyChange, signal } = opts
+  onBusyChange?.(true)
+
+  const wait = new Promise<void>((resolve, reject) => {
+    if (delayMs <= 0) {
+      if (simulateError) reject(new Error('Recalculate failed'))
+      else resolve()
+      return
+    }
+    const timer = setTimeout(() => {
+      if (simulateError) reject(new Error('Recalculate failed'))
+      else resolve()
+    }, delayMs)
+
+    if (signal) {
+      const onAbort = () => {
+        clearTimeout(timer)
+        const abortError = new Error('Recalculate aborted') as Error & { name: string }
+        abortError.name = 'AbortError'
+        reject(abortError)
+      }
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+  })
+
+  try {
+    await wait
+    onBusyChange?.(false)
+    return { ok: true }
+  } catch (error) {
+    onBusyChange?.(false)
+    throw error
+  }
+}

@@ -6,6 +6,9 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { readSharedParams, writeSharedParams, subscribeSharedParams } from '@/lib/sharedParams'
+import type { SharedParams } from '@/lib/sharedParams'
+import { recalculateForecast } from '@/lib/forecastSync'
+import { exportForecastCsv } from '@/lib/export'
 import Link from 'next/link'
 import {
   ComposedChart,
@@ -585,6 +588,16 @@ export default function ForecastPage() {
     savedUIRef.current = readJSON<UIState>(UI_KEY) || null
   }
 
+  const sharedSnapshotRef = useRef<SharedParams>(
+    typeof window !== 'undefined' ? readSharedParams() : ({} as SharedParams)
+  )
+  const initialCoverage = sharedSnapshotRef.current.coverageDays
+  const [coverageDays, setCoverageDays] = useState<30 | 60 | 90>(
+    () => (initialCoverage === 60 || initialCoverage === 90 ? initialCoverage : 30)
+  )
+
+  const coverageOptions: (30 | 60 | 90)[] = [30, 60, 90]
+
   // controls
   const [skuQuery, setSkuQuery] = useState<string>(savedUIRef.current?.skuQuery ?? '')
   const [supplier, setSupplier] = useState<string>(savedUIRef.current?.supplier ?? '') // filter value
@@ -604,23 +617,64 @@ export default function ForecastPage() {
   const [beta, setBeta] = useState<number>(savedUIRef.current?.beta ?? 0.1)
   const [gamma, setGamma] = useState<number>(savedUIRef.current?.gamma ?? 0.1)
 
+  const [recalcBusy, setRecalcBusy] = useState(false)
+  const [recalcNotice, setRecalcNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const recalcTimerRef = useRef<number | null>(null)
+  const recalcAbortRef = useRef<AbortController | null>(null)
+
   // ✅ EOQ Sync toast
   const [syncedAt, setSyncedAt] = useState<number | null>(null)
   const toastTimer = useRef<number | null>(null)
   useEffect(() => () => { if (toastTimer.current) window.clearTimeout(toastTimer.current!) }, [])
+  useEffect(() => () => {
+    if (recalcTimerRef.current != null) {
+      window.clearTimeout(recalcTimerRef.current)
+      recalcTimerRef.current = null
+    }
+    recalcAbortRef.current?.abort()
+  }, [])
+  useEffect(() => {
+    if (!recalcNotice) return
+    if (recalcTimerRef.current != null) {
+      window.clearTimeout(recalcTimerRef.current)
+    }
+    recalcTimerRef.current = window.setTimeout(() => {
+      setRecalcNotice(null)
+      recalcTimerRef.current = null
+    }, 3200)
+    return () => {
+      if (recalcTimerRef.current != null) {
+        window.clearTimeout(recalcTimerRef.current)
+      }
+    }
+  }, [recalcNotice])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
     const shared = readSharedParams()
+    sharedSnapshotRef.current = shared
     if (shared.supplier !== undefined) {
       const next = shared.supplier ?? ''
       setSupplier((prev) => (prev === next ? prev : next))
     }
+    if (shared.coverageDays === 30 || shared.coverageDays === 60 || shared.coverageDays === 90) {
+      const nextCoverage: 30 | 60 | 90 = shared.coverageDays
+      setCoverageDays((prev) => (prev === nextCoverage ? prev : nextCoverage))
+    } else if (shared.coverageDays === null) {
+      setCoverageDays((prev) => (prev === 30 ? prev : 30))
+    }
     setSharedHydrated(true)
     const unsubscribe = subscribeSharedParams((params) => {
+      sharedSnapshotRef.current = params
       if (params.supplier !== undefined) {
         const nextSupplier = params.supplier ?? ''
         setSupplier((prev) => (prev === nextSupplier ? prev : nextSupplier))
+      }
+      if (params.coverageDays === 30 || params.coverageDays === 60 || params.coverageDays === 90) {
+        const nextCoverage: 30 | 60 | 90 = params.coverageDays
+        setCoverageDays((prev) => (prev === nextCoverage ? prev : nextCoverage))
+      } else if (params.coverageDays === null) {
+        setCoverageDays((prev) => (prev === 30 ? prev : 30))
       }
     })
     return unsubscribe
@@ -630,6 +684,11 @@ export default function ForecastPage() {
     if (!sharedHydrated) return
     writeSharedParams({ supplier: supplier ? supplier : null })
   }, [supplier, sharedHydrated])
+
+  useEffect(() => {
+    if (!sharedHydrated) return
+    writeSharedParams({ coverageDays })
+  }, [coverageDays, sharedHydrated])
 
   // Load strictly from cp.forecast.*
   const loadAll = () => {
@@ -760,6 +819,16 @@ export default function ForecastPage() {
   const presets = horizonPresets(meta.granularity)
   const skuSuggestions = useMemo(() => uniqueSkus.slice(0, 100), [uniqueSkus])
 
+  const effectiveHorizon = useMemo(() => {
+    const gran = meta.granularity || 'daily'
+    const base = Math.max(1, Number(horizon || 1))
+    if (coverageDays) {
+      const per = Math.max(1, Math.round(coverageDays / daysPerPeriod(gran)))
+      return Math.max(1, Math.min(base, per))
+    }
+    return base
+  }, [coverageDays, horizon, meta.granularity])
+
   // -------- Persist UI state whenever it changes --------
   useEffect(() => {
     const ui: UIState = {
@@ -835,7 +904,7 @@ export default function ForecastPage() {
   }, [rowsISO, supplier, skuQuery, fromDate, toDate])
 
   const { timeline, historySeries, forecastMean, forecastDates, forecastStart, fitted } = useMemo(() => {
-    if (!filteredRows.length || !fromDate || !toDate || !horizon) {
+    if (!filteredRows.length || !fromDate || !toDate || !effectiveHorizon) {
       return {
         timeline: [] as string[],
         historySeries: [] as number[],
@@ -860,17 +929,17 @@ export default function ForecastPage() {
     const { fitted, mean } = fitAndForecast(
       hist, method,
       { window: maWindow || 1, alpha, beta, gamma, season: periodLength(gran) },
-      horizon, granLabel
+      effectiveHorizon, granLabel
     )
     const meanClamped = (mean || []).map(v => (Number.isFinite(v) ? Math.max(0, v) : 0))
 
     const lastHistDate = tl[tl.length - 1]
     const fdates: string[] = []
     let cur = lastHistDate
-    for (let i = 0; i < horizon; i++) { cur = nextStep(gran, cur); fdates.push(cur) }
+    for (let i = 0; i < effectiveHorizon; i++) { cur = nextStep(gran, cur); fdates.push(cur) }
 
     return { timeline: tl, historySeries: hist, forecastMean: meanClamped, forecastDates: fdates, forecastStart: lastHistDate, fitted }
-  }, [filteredRows, fromDate, toDate, horizon, meta.granularity, method, maWindow, alpha, beta, gamma])
+  }, [filteredRows, fromDate, toDate, effectiveHorizon, meta.granularity, method, maWindow, alpha, beta, gamma])
 
   // Conformal Quantile-Breite
   const confQ = useMemo(() => {
@@ -879,7 +948,7 @@ export default function ForecastPage() {
     const bt = rollingBacktest(
       historySeries, gran, method,
       { window: maWindow || 1, alpha, beta, gamma, season: periodLength(gran) },
-      Math.max(1, horizon || 1)
+      Math.max(1, effectiveHorizon || 1)
     )
     const qs = conformalFromResidualsAbs(bt.residualAbs)
     const anyResiduals = bt.residualAbs && bt.residualAbs.some(v => Math.abs(v) > 0)
@@ -893,7 +962,7 @@ export default function ForecastPage() {
     const med = (median(historySeries.filter(n => Number.isFinite(n)) as number[]) || 0)
     const eps = med * 0.05
     return { q75: eps, q80: eps * 1.2, q90: eps * 1.6, q95: eps * 2 }
-  }, [timeline, historySeries, fitted, method, maWindow, alpha, beta, gamma, horizon, meta.granularity])
+  }, [timeline, historySeries, fitted, method, maWindow, alpha, beta, gamma, effectiveHorizon, meta.granularity])
 
   // Chart data
   const chartData = useMemo(() => {
@@ -925,6 +994,59 @@ export default function ForecastPage() {
     return out
   }, [timeline, historySeries, forecastDates, forecastMean, confQ])
 
+  const forecastExportRows = useMemo(() => {
+    return chartData.map((row: any) => {
+      const bandHigh = typeof row.bandLow05 === 'number' && typeof row.bandH05_95 === 'number'
+        ? row.bandLow05 + row.bandH05_95
+        : row.bandHigh ?? null
+      return {
+        date: row.date,
+        actual: typeof row.actual === 'number' ? row.actual : null,
+        forecast: typeof row.f50 === 'number' ? row.f50 : null,
+        bandLow: typeof row.bandLow05 === 'number' ? row.bandLow05 : null,
+        bandHigh: typeof bandHigh === 'number' ? bandHigh : null,
+      }
+    })
+  }, [chartData])
+
+  const handleRecalculate = async () => {
+    if (recalcBusy) return
+    setRecalcNotice(null)
+    const controller = new AbortController()
+    recalcAbortRef.current?.abort()
+    recalcAbortRef.current = controller
+    try {
+      await recalculateForecast({
+        delayMs: 600,
+        onBusyChange: (busy) => setRecalcBusy(busy),
+        signal: controller.signal,
+      })
+      loadAll()
+      setRecalcNotice({ type: 'success', text: 'Recalculated' })
+    } catch (error) {
+      if ((error as any)?.name === 'AbortError') return
+      console.warn('[forecast] recalculation failed:', error)
+      setRecalcNotice({ type: 'error', text: 'Recalculate failed' })
+    } finally {
+      recalcAbortRef.current = null
+      setRecalcBusy(false)
+    }
+  }
+
+  const handleExport = () => {
+    const snapshot = sharedSnapshotRef.current
+    exportForecastCsv({
+      rows: forecastExportRows,
+      metadata: {
+        supplier: supplier || snapshot.supplier || null,
+        serviceLevel: snapshot.serviceLevel ?? null,
+        topN: snapshot.topN ?? null,
+        coverageDays,
+        timestamp: Date.now(),
+      },
+    })
+  }
+
   // Chart Y max
   const yMax = useMemo(() => {
     let maxV = 0
@@ -942,8 +1064,9 @@ export default function ForecastPage() {
 
     const gran = meta.granularity || 'daily'
     const per = daysPerPeriod(gran)
-    const hDays = clampHorizonDays(gran, horizon)
-    const maxDays = Math.min(120, Math.max(7, hDays || 30))
+    const hDays = clampHorizonDays(gran, effectiveHorizon)
+    const coverageCap = coverageDays ?? 90
+    const maxDays = Math.min(120, Math.max(7, Math.min(hDays || coverageCap, coverageCap)))
 
     // Group by SKU -> aggregate history over [fromDate..toDate]
     const bySku = new Map<string, Map<string, number>>() // date -> demand
@@ -1117,7 +1240,7 @@ export default function ForecastPage() {
 
     const agg = (meta.granularity || 'daily') as ForecastConfig['aggregation']
     const season = periodLength(agg)
-    const hDays = clampHorizonDays(agg, horizon)
+    const hDays = clampHorizonDays(agg, effectiveHorizon)
 
     const nextCfg: ForecastConfig = {
       method,
@@ -1137,7 +1260,7 @@ export default function ForecastPage() {
       writeJSON('cp.forecast.config', nextCfg)
       try { window.dispatchEvent(new Event('cp:forecast:config:changed')) } catch {}
     }
-  }, [method, maWindow, alpha, beta, gamma, horizon, meta.granularity, cfgEquals]) // fix: include cfgEquals dependency
+  }, [method, maWindow, alpha, beta, gamma, effectiveHorizon, meta.granularity, cfgEquals]) // fix: include cfgEquals dependency
   // ===================== /SYNC =====================
 
   // ---------------------- Render ----------------------
@@ -1155,11 +1278,44 @@ export default function ForecastPage() {
         </div>
 
         <div className="flex items-center gap-3">
+          {recalcNotice && (
+            <span
+              aria-live="polite"
+              className={
+                'inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ring-1 ' +
+                (recalcNotice.type === 'success'
+                  ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+                  : 'bg-rose-500/15 text-rose-200 ring-rose-500/40')
+              }
+            >
+              {recalcNotice.text}
+            </span>
+          )}
           {syncedAt && (
             <span aria-live="polite" className="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30">
               ✓ Übernommen
             </span>
           )}
+          <button
+            type="button"
+            onClick={handleRecalculate}
+            disabled={recalcBusy}
+            className={
+              'inline-flex items-center rounded-xl px-3 py-1.5 text-xs font-semibold ' +
+              (recalcBusy
+                ? 'bg-white/10 text-white/60 cursor-not-allowed'
+                : 'bg-white/10 text-white hover:bg-white/15')
+            }
+          >
+            {recalcBusy ? 'Recalculating…' : 'Recalculate'}
+          </button>
+          <button
+            type="button"
+            onClick={handleExport}
+            className="inline-flex items-center rounded-xl px-3 py-1.5 text-xs font-semibold bg-white/10 text-white hover:bg-white/15"
+          >
+            Export CSV
+          </button>
           <button
             type="button"
             onClick={pushToEOQ}
@@ -1200,26 +1356,29 @@ export default function ForecastPage() {
 
           {/* Controls (slim) */}
           <div className="rounded-3xl border border-white/10 bg-white/5 p-5 ring-1 ring-white/10 backdrop-blur-xl shadow-[0_0_40px_rgba(130,77,255,0.12)] mb-8">
-            <Controls
-              skuQuery={skuQuery}
-              setSkuQuery={setSkuQuery}
-              skuSuggestions={skuSuggestions}
-              supplier={supplier}
-              setSupplier={setSupplier}
-              supplierSuggestions={supplierSuggestions}
-              fromDate={fromDate}
-              setFromDate={setFromDate}
-              toDate={toDate}
-              setToDate={setToDate}
-              presets={presets}
-              presetLabels={[15,30,60,120]}
-              horizon={horizon}
-              setHorizon={(n) => setHorizon(Math.max(1, Number(n)||1))}
-              quantP50={quantP50}
-              setQuantP50={setQuantP50}
-              showFan={showFan}
-              setShowFan={setShowFan}
-            />
+          <Controls
+            skuQuery={skuQuery}
+            setSkuQuery={setSkuQuery}
+            skuSuggestions={skuSuggestions}
+            supplier={supplier}
+            setSupplier={setSupplier}
+            supplierSuggestions={supplierSuggestions}
+            fromDate={fromDate}
+            setFromDate={setFromDate}
+            toDate={toDate}
+            setToDate={setToDate}
+            presets={presets}
+            presetLabels={[15,30,60,120]}
+            horizon={horizon}
+            setHorizon={(n) => setHorizon(Math.max(1, Number(n)||1))}
+            quantP50={quantP50}
+            setQuantP50={setQuantP50}
+            showFan={showFan}
+            setShowFan={setShowFan}
+            coverageDays={coverageDays}
+            setCoverageDays={setCoverageDays}
+            coverageOptions={coverageOptions}
+          />
           </div>
 
           {/* Forecast Settings + Auto-Recommendation + Chart */}
@@ -1293,12 +1452,12 @@ export default function ForecastPage() {
             {(() => {
               const gran = meta.granularity || 'daily'
               const methods: Method[] = ['ma','hw','autoets','autosarima','tsb']
-              if ((historySeries?.length || 0) < 8 || !horizon) return null
+              if ((historySeries?.length || 0) < 8 || !effectiveHorizon) return null
               const results = methods.map(m => {
                 const bt = rollingBacktest(
                   historySeries, gran, m,
                   { window: maWindow || 1, alpha, beta, gamma, season: periodLength(gran) },
-                  Math.max(1, horizon || 1)
+                  Math.max(1, effectiveHorizon || 1)
                 )
                 return { m, ...bt.metrics }
               })
@@ -1401,6 +1560,9 @@ function Controls(props: {
   setQuantP50: (b: boolean) => void
   showFan: boolean
   setShowFan: (b: boolean) => void
+  coverageDays: 30 | 60 | 90
+  setCoverageDays: (n: 30 | 60 | 90) => void
+  coverageOptions: (30 | 60 | 90)[]
 }) {
   const {
     skuQuery, setSkuQuery, skuSuggestions,
@@ -1408,6 +1570,7 @@ function Controls(props: {
     fromDate, setFromDate, toDate, setToDate,
     presets, presetLabels, horizon, setHorizon,
     quantP50, setQuantP50, showFan, setShowFan,
+    coverageDays, setCoverageDays, coverageOptions,
   } = props
 
   return (
@@ -1464,6 +1627,23 @@ function Controls(props: {
             {horizon != null && presets.map((p, i) => (
               <button key={i} type="button" onClick={() => setHorizon(p)} className={'px-3 py-1.5 rounded-xl text-sm font-medium transition ' + (horizon === p ? 'bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] text-white shadow-[0_8px_24px_-10px_rgba(130,77,255,0.8)]' : 'bg-white/10 text-white/70 hover:bg-white/15')}>
                 {presetLabels?.[i] ?? p}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Coverage */}
+        <div>
+          <label className="block text-xs text-white/60 mb-1">Coverage (Tage)</label>
+          <div className="flex items-center gap-2">
+            {coverageOptions.map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => setCoverageDays(opt)}
+                className={'px-3 py-1.5 rounded-xl text-sm font-medium transition ' + (coverageDays === opt ? 'bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] text-white shadow-[0_8px_24px_-10px_rgba(130,77,255,0.8)]' : 'bg-white/10 text-white/70 hover:bg-white/15')}
+              >
+                {opt}
               </button>
             ))}
           </div>
