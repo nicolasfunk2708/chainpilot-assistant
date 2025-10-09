@@ -3,7 +3,7 @@
 // ===============================================
 'use client';
 
-import React, { useMemo, useRef, useState, useEffect } from 'react';
+import React, { useMemo, useRef, useState, useEffect, useCallback } from 'react'; // fix: include useCallback for stable handlers
 import { motion, AnimatePresence } from 'framer-motion';
 import KennyBridge from "@/components/KennyBridge"; // KENNY: non-invasive bridge
 
@@ -157,6 +157,7 @@ export default function ChainPilotAssistant({ context }: { context?: string }) {
 
   // read snapshot when drawer opens or data likely changed
   const snapshot = useMemo(() => {
+    void open; void messages.length; // fix: acknowledge dependencies for lint
     try { return window.ChainPilotBridge?.getSnapshot?.() ?? null; } catch { return null; }
   }, [open, messages.length]);
 
@@ -246,7 +247,7 @@ export default function ChainPilotAssistant({ context }: { context?: string }) {
     }, 16);
   });
 
-  const onSend = async () => {
+  const onSend = useCallback(async () => { // fix: stabilize handler for hook dependencies
     const content = text.trim();
     if (!content || busy) return;
     setText('');
@@ -286,14 +287,15 @@ export default function ChainPilotAssistant({ context }: { context?: string }) {
           break;
         }
       }
-    } catch (e: any) {
-      setErrMsg(e?.message || 'Unbekannter Fehler');
-      setMessages((m) => [...m, { role: 'assistant', content: 'Fehler: ' + (e?.message || 'Unbekannt') }]);
+    } catch (_err: any) { // fix: align unused error variable with lint rule
+      const msg = _err?.message || 'Unbekannter Fehler';
+      setErrMsg(msg);
+      setMessages((m) => [...m, { role: 'assistant', content: 'Fehler: ' + msg }]);
     } finally {
       setBusy(false);
       setTimeout(() => inputRef.current?.focus(), 0);
     }
-  };
+  }, [text, busy, messages, callAssistant, toolHandler, typeOut]);
 
   const quick = [
     'Welche 10 SKUs binden das meiste Kapital?',
@@ -500,4 +502,3 @@ function MessageBubble({ role, content }: { role: 'user'|'assistant'|'system'|'t
     </div>
   );
 }
-

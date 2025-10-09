@@ -8,7 +8,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import Image from 'next/image'
 
-type Item = { href: string; label: string; Icon: (p: React.SVGProps<SVGSVGElement>) => JSX.Element }
+type Item = { href: string; label: string; Icon: (p: React.SVGProps<SVGSVGElement>) => React.ReactElement } // fix: avoid JSX namespace usage for TS 5 compatibility
 
 // Lokale, einfache weiße SVG-Icons
 const HomeIcon = (p: React.SVGProps<SVGSVGElement>) => (

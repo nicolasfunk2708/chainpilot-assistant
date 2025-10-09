@@ -1,6 +1,7 @@
-# ==============================
-# File: lib/kenny/types.ts
-# ==============================
+// fix: normalize header comment for TypeScript tooling
+// ==============================
+// File: lib/kenny/types.ts
+// ==============================
 export type KennyMode = "advisor" | "pilot";
 
 export type KennyGoal = {

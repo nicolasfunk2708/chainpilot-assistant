@@ -191,7 +191,7 @@ export default function ChatHero() {
       setHistory([{ role: 'assistant', content: reply }])
       setAssistantStream('')
       persistLastAnswer(reply, text)
-    } catch (e) {
+    } catch (_err) { // fix: silence unused error binding
       const msg = 'Sorry — Kenny ist gerade nicht erreichbar.'
       setAssistantStream(msg)
       setHistory([{ role: 'assistant', content: msg }])
@@ -407,4 +407,3 @@ export default function ChatHero() {
     </div>
   )
 }
-

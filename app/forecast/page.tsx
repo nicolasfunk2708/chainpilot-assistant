@@ -428,7 +428,7 @@ function yuleWalkerAR(y: number[], p: number) {
   }
   const A = R.map((row, i) => [...row, r[i]])
   for (let i = 0; i < p; i++) {
-    let piv = A[i][i]
+    const piv = A[i][i] // fix: prefer const for pivot value
     if (Math.abs(piv) < 1e-12) continue
     for (let j = i; j <= p; j++) A[i][j] /= piv
     for (let k = 0; k < p; k++) if (k !== i) {
@@ -448,7 +448,7 @@ function difference(y: number[], lag: number) {
 }
 function undifference(last: number[], diffs: number[], lag: number, h: number) {
   const out: number[] = []
-  let buffer = last.slice(-lag)
+  const buffer = last.slice(-lag) // fix: buffer reference never reassigned
   for (let i = 0; i < h; i++) {
     const v = diffs[i] + buffer[buffer.length - lag]
     out.push(v)
@@ -483,7 +483,7 @@ function fcstAutoSARIMA(history: number[], m: number, h: number) {
 
     // forecast on differenced scale
     const diffFcst: number[] = []
-    let lastVals = y.slice(-Math.max(1, c.p))
+    const lastVals = y.slice(-Math.max(1, c.p)) // fix: use const for preserved history
     for (let i = 0; i < h; i++) {
       let pred = 0
       for (let j = 1; j <= c.p; j++) pred += phi[j - 1] * (lastVals[lastVals.length - j] ?? 0)
@@ -531,7 +531,7 @@ function fitAndForecast(
   method: Method,
   opts: { window: number; alpha: number; beta: number; gamma?: number; season: number },
   horizon: number,
-  granLabel: 'day' | 'week' | 'month'
+  _granLabel: 'day' | 'week' | 'month' // fix: parameter intentionally unused
 ): { fitted: number[]; mean: number[]; model?: string } {
   const h = Math.max(1, horizon || 1)
   if (!history.length) return { fitted: [], mean: Array(h).fill(0) }
@@ -589,7 +589,7 @@ export default function ForecastPage() {
   const [supplier, setSupplier] = useState<string>(savedUIRef.current?.supplier ?? '') // filter value
   const [fromDate, setFromDate] = useState<string>(savedUIRef.current?.fromDate ?? '')
   const [toDate, setToDate] = useState<string>(savedUIRef.current?.toDate ?? '')
-  const [overlay, setOverlay] = useState('')
+  const [_overlay, _setOverlay] = useState('') // fix: state placeholder currently unused
 
   const [quantP50, setQuantP50] = useState<boolean>(savedUIRef.current?.quantP50 ?? true)
   const [horizon, setHorizon] = useState<number | null>(savedUIRef.current?.horizon ?? null)
@@ -747,7 +747,7 @@ export default function ForecastPage() {
   }, [skuQuery, supplier, fromDate, toDate, horizon, quantP50, showFan, method, maWindow, alpha, beta, gamma])
 
   // ---------------------- KPI Health (compact) ----------------------
-  const health = useMemo(() => {
+  const _health = useMemo(() => { // fix: optional diagnostic currently unused
     if (!rowsISO.length) return { avgPointsPerSku: null, zeros: 0, negatives: 0, medianMissingPct: null as number | null, duplicatesRemoved: 0, invalidDropped: 0 }
 
     const bySku: Record<string, { count: number; zeros: number; negatives: number; dates: Set<string> }> = {}
@@ -822,6 +822,7 @@ export default function ForecastPage() {
       }
     }
     const gran = meta.granularity || 'daily'
+    const granLabel = gran === 'weekly' ? 'week' : gran === 'monthly' ? 'month' : 'day' // fix: map to fitAndForecast label type
     const tl = buildTimeline(gran, fromDate, toDate)
 
     const agg = new Map<string, number>()
@@ -835,7 +836,7 @@ export default function ForecastPage() {
     const { fitted, mean } = fitAndForecast(
       hist, method,
       { window: maWindow || 1, alpha, beta, gamma, season: periodLength(gran) },
-      horizon, gran
+      horizon, granLabel
     )
     const meanClamped = (mean || []).map(v => (Number.isFinite(v) ? Math.max(0, v) : 0))
 
@@ -977,6 +978,7 @@ export default function ForecastPage() {
     })
 
     // Write payloads
+    const aggregation = (meta.granularity && meta.granularity !== 'unknown') ? meta.granularity : 'daily' // fix: coerce unknown granularity to daily
     const payloadCfg: ForecastConfig = {
       method,
       params: {
@@ -984,9 +986,9 @@ export default function ForecastPage() {
         alpha,
         beta,
         gamma,
-        season: periodLength(meta.granularity || 'daily'),
+        season: periodLength(aggregation),
       },
-      aggregation: meta.granularity || 'daily',
+      aggregation,
       horizonDays: maxDays,
       timestamp: Date.now(),
     }
@@ -1083,7 +1085,7 @@ export default function ForecastPage() {
       window.removeEventListener('storage', onStorage)
     }
     // meta.granularity im deps, damit Horizon-Umrechnung stimmt, falls sich die Granularität ändert
-  }, [meta.granularity, horizon])
+  }, [meta.granularity, horizon, cfgEquals]) // fix: track cfgEquals reference for hook deps
 
   // Ausgehende Änderungen schreiben (wenn Nutzer UI bedient)
   useEffect(() => {
@@ -1111,7 +1113,7 @@ export default function ForecastPage() {
       writeJSON('cp.forecast.config', nextCfg)
       try { window.dispatchEvent(new Event('cp:forecast:config:changed')) } catch {}
     }
-  }, [method, maWindow, alpha, beta, gamma, horizon, meta.granularity])
+  }, [method, maWindow, alpha, beta, gamma, horizon, meta.granularity, cfgEquals]) // fix: include cfgEquals dependency
   // ===================== /SYNC =====================
 
   // ---------------------- Render ----------------------

@@ -14,7 +14,7 @@
 
 'use client'
 
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react' // fix: drop unused useRef import
 import {
   ResponsiveContainer,
   LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip, Legend, ReferenceLine,
@@ -99,7 +99,7 @@ const fmtDateDE = (iso?: string) => {
   const s = String(iso).slice(0,10); const [y,m,d] = s.split('-'); return `${d}.${m}.${y}`
 }
 
-const median = (arr: number[]) => {
+const _median = (arr: number[]) => { // fix: mark helper as intentionally unused for lint
   const a = arr.filter(Number.isFinite).sort((x,y)=>x-y)
   if (!a.length) return 0
   const m = Math.floor(a.length/2)
@@ -566,7 +566,7 @@ export default function EOQPage() {
       })
     }
     return rowsOut.sort((a,b)=> a.sku.localeCompare(b.sku))
-  }, [abcRows, supplierFilter, abcFilter, skuFilter, onlyReorderNow, demandStats, serviceLevelPct, abcClassBySku, simStarted, orderCost, storageRate, minCovMode, minCovA, minCovB, minCovC])
+  }, [abcRows, supplierFilter, abcFilter, skuFilter, onlyReorderNow, demandStats, serviceLevelPct, abcClassBySku, simStarted, orderCost, storageRate, minCovMode, minCovA, minCovB, minCovC, overrideSafety]) // fix: include overrideSafety so memo stays in sync
 
   // KPI
   const totals = useMemo(() => {
@@ -646,7 +646,7 @@ export default function EOQPage() {
     }))
 
     return { axis, data }
-  }, [hydrated, rows, dailyBySku, serviceLevelPct, globalHorizon, minCovMode, minCovA, minCovB, minCovC])
+  }, [hydrated, rows, dailyBySku, serviceLevelPct, globalHorizon, minCovMode, minCovA, minCovB, minCovC, overrideSafety]) // fix: include overrideSafety dependency
 
   // SKU Modal
   const [skuModal, setSkuModal] = useState<{ open: boolean; sku: string | null }>({ open: false, sku: null })
@@ -1035,8 +1035,9 @@ export default function EOQPage() {
 function Th({ children, align }: { children: React.ReactNode; align?: 'left'|'right'|'center' }) {
   return <th className={`px-2 py-2 text-xs font-semibold ${align==='right'?'text-right':'text-left'}`}>{children}</th>
 }
-function Td({ children, align }: { children: React.ReactNode; align?: 'left'|'right'|'center' }) {
-  return <td className={`px-2 py-2 ${align==='right'?'text-right':''}`}>{children}</td>
+function Td({ children, align, className }: { children: React.ReactNode; align?: 'left'|'right'|'center'; className?: string }) {
+  const base = `px-2 py-2 ${align==='right' ? 'text-right' : ''}`;
+  return <td className={`${base} ${className ?? ''}`.trim()}>{children}</td> // fix: allow optional className passthrough
 }
 function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -1186,9 +1187,5 @@ function SkuModal({
     </div>
   )
 }
-
-
-
-
 
 

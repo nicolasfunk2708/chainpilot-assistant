@@ -142,7 +142,7 @@ function classify(rows: AnyRow[]): { kind: 'abc'|'forecast'|null; scoreABC: numb
 
   // Forecast score
   let validDates = 0
-  let uniqDates = new Set<string>()
+  const uniqDates = new Set<string>() // fix: set reference is never reassigned
   if (skuK && dateK && qtyK) {
     const lim = Math.min(rows.length, 300)
     for (let i=0;i<lim;i++){
@@ -583,4 +583,3 @@ function toDE(iso?: string | null) {
   if (!iso) return '–'
   const [y,m,d] = iso.split('-'); return `${d}.${m}.${y}`
 }
-
