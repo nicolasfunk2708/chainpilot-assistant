@@ -15,6 +15,7 @@
 'use client'
 
 import React, { useEffect, useMemo, useState } from 'react' // fix: drop unused useRef import
+import { readSharedParams, writeSharedParams, subscribeSharedParams } from '@/lib/sharedParams'
 import {
   ResponsiveContainer,
   LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip, Legend, ReferenceLine,
@@ -346,6 +347,7 @@ export default function EOQPage() {
   const [abcFilter, setAbcFilter] = useState<string>('') // 'A'|'B'|'C'|''
   const [skuFilter, setSkuFilter] = useState<string>('') // jetzt exakter Dropdown-Wert
   const [onlyReorderNow, setOnlyReorderNow] = useState<boolean>(false)
+  const [sharedHydrated, setSharedHydrated] = useState(false)
     // Initial: Filter aus LS übernehmen, falls die Bridge bereits geschrieben hat
   useEffect(() => {
     const f = readJSON<any>('cp.eoq.filters')
@@ -371,13 +373,53 @@ export default function EOQPage() {
     return () => window.removeEventListener('cp:filters:changed', handler as any)
   }, [])
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const shared = readSharedParams()
+    if (shared.serviceLevelPct != null) {
+      setServiceLevelPct((prev) => (prev === shared.serviceLevelPct ? prev : shared.serviceLevelPct))
+    }
+    if (shared.supplier !== undefined) {
+      const nextSupplier = shared.supplier ?? ''
+      setSupplierFilter((prev) => (prev === nextSupplier ? prev : nextSupplier))
+    }
+    if (shared.abcFilter !== undefined) {
+      const nextAbc = shared.abcFilter ?? ''
+      setAbcFilter((prev) => (prev === nextAbc ? prev : nextAbc))
+    }
+    setSharedHydrated(true)
+    const unsubscribe = subscribeSharedParams((params) => {
+      if (params.serviceLevelPct != null) {
+        setServiceLevelPct((prev) => (prev === params.serviceLevelPct ? prev : params.serviceLevelPct))
+      }
+      if (params.supplier !== undefined) {
+        const supplierValue = params.supplier ?? ''
+        setSupplierFilter((prev) => (prev === supplierValue ? prev : supplierValue))
+      }
+      if (params.abcFilter !== undefined) {
+        const filterValue = params.abcFilter ?? ''
+        setAbcFilter((prev) => (prev === filterValue ? prev : filterValue))
+      }
+    })
+    return unsubscribe
+  }, [])
+
 
   // ---- Servicelevel (in Setup-Kachel)
-  const [serviceLevelPct, setServiceLevelPct] = useState<number>(() => {
-    const saved = readJSON<number>('cp.eoq.serviceLevelPct')
-    return Number.isFinite(saved as any) ? (saved as number) : 95
+const [serviceLevelPct, setServiceLevelPct] = useState<number>(() => {
+  const saved = readJSON<number>('cp.eoq.serviceLevelPct')
+  return Number.isFinite(saved as any) ? (saved as number) : 95
+})
+useEffect(() => { writeJSON('cp.eoq.serviceLevelPct', serviceLevelPct) }, [serviceLevelPct])
+
+useEffect(() => {
+  if (!sharedHydrated) return
+  writeSharedParams({
+    serviceLevelPct,
+    supplier: supplierFilter ? supplierFilter : null,
+    abcFilter: abcFilter ? (abcFilter as 'A' | 'B' | 'C') : null,
   })
-  useEffect(() => { writeJSON('cp.eoq.serviceLevelPct', serviceLevelPct) }, [serviceLevelPct])
+}, [serviceLevelPct, supplierFilter, abcFilter, sharedHydrated])
 
   // ------- Global-Chart Controls -------
   const [globalMode, setGlobalMode] = useState<'units' | 'eur' | 'coverage'>('units')
@@ -1187,5 +1229,3 @@ function SkuModal({
     </div>
   )
 }
-
-

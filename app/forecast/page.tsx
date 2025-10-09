@@ -5,6 +5,7 @@
 'use client'
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { readSharedParams, writeSharedParams, subscribeSharedParams } from '@/lib/sharedParams'
 import Link from 'next/link'
 import {
   ComposedChart,
@@ -587,6 +588,7 @@ export default function ForecastPage() {
   // controls
   const [skuQuery, setSkuQuery] = useState<string>(savedUIRef.current?.skuQuery ?? '')
   const [supplier, setSupplier] = useState<string>(savedUIRef.current?.supplier ?? '') // filter value
+  const [sharedHydrated, setSharedHydrated] = useState(false)
   const [fromDate, setFromDate] = useState<string>(savedUIRef.current?.fromDate ?? '')
   const [toDate, setToDate] = useState<string>(savedUIRef.current?.toDate ?? '')
   const [_overlay, _setOverlay] = useState('') // fix: state placeholder currently unused
@@ -606,6 +608,28 @@ export default function ForecastPage() {
   const [syncedAt, setSyncedAt] = useState<number | null>(null)
   const toastTimer = useRef<number | null>(null)
   useEffect(() => () => { if (toastTimer.current) window.clearTimeout(toastTimer.current!) }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const shared = readSharedParams()
+    if (shared.supplier !== undefined) {
+      const next = shared.supplier ?? ''
+      setSupplier((prev) => (prev === next ? prev : next))
+    }
+    setSharedHydrated(true)
+    const unsubscribe = subscribeSharedParams((params) => {
+      if (params.supplier !== undefined) {
+        const nextSupplier = params.supplier ?? ''
+        setSupplier((prev) => (prev === nextSupplier ? prev : nextSupplier))
+      }
+    })
+    return unsubscribe
+  }, [])
+
+  useEffect(() => {
+    if (!sharedHydrated) return
+    writeSharedParams({ supplier: supplier ? supplier : null })
+  }, [supplier, sharedHydrated])
 
   // Load strictly from cp.forecast.*
   const loadAll = () => {

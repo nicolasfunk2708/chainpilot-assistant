@@ -19,6 +19,7 @@ import {
   Pie,
   Cell,
 } from 'recharts'
+import { readSharedParams, writeSharedParams, subscribeSharedParams } from '@/lib/sharedParams'
 
 type RawRow = Record<string, any>
 export type Mapping = {
@@ -405,12 +406,35 @@ export default function ABCPage() {
   // Flags & UI-State
   const hasData = readyFlag && !!mapping && abcRows.length > 0
   const [filterClass, setFilterClass] = useState<'A' | 'B' | 'C' | null>(null)
+  const [sharedHydrated, setSharedHydrated] = useState(false)
   const toggleFilter = (c: 'A' | 'B' | 'C') => setFilterClass((prev) => (prev === c ? null : c))
   const [hoverIdxA, setHoverIdxA] = useState<number | null>(null)
   const [hoverIdxB, setHoverIdxB] = useState<number | null>(null)
   const [hoverIdxC, setHoverIdxC] = useState<number | null>(null)
 
   const displayRows = useMemo(() => (filterClass ? abcRows.filter((r) => r.cls === filterClass) : abcRows), [abcRows, filterClass])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const shared = readSharedParams()
+    if (shared.abcFilter !== undefined) {
+      const next = shared.abcFilter ?? null
+      setFilterClass((prev) => (prev === next ? prev : next))
+    }
+    setSharedHydrated(true)
+    const unsubscribe = subscribeSharedParams((params) => {
+      if (params.abcFilter !== undefined) {
+        const next = params.abcFilter ?? null
+        setFilterClass((prev) => (prev === next ? prev : next))
+      }
+    })
+    return unsubscribe
+  }, [])
+
+  useEffect(() => {
+    if (!sharedHydrated) return
+    writeSharedParams({ abcFilter: filterClass ?? null })
+  }, [filterClass, sharedHydrated])
 
   function storeThresholds() {
     saveJSON('cp.abc.thresholds', { A: aPct, B: bPct })
@@ -833,4 +857,3 @@ function Kpi({ title, value, subtitle }: { title: string; value: string; subtitl
     </div>
   )
 }
-
