@@ -1,0 +1,4 @@
+sku,stock,price,add,supplier,lead_time_days,add_sigma
+GSMX-000001,120,14.9,3.2,Acme GmbH,14,0.8
+GSMX-000002,45,29.5,1.1,Supreme AG,21,0.5
+GSMX-000003,600,2.2,12.4,Acme GmbH,7,3.1
