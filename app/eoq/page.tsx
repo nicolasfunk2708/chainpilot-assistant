@@ -376,8 +376,9 @@ export default function EOQPage() {
   useEffect(() => {
     if (typeof window === 'undefined') return
     const shared = readSharedParams()
-    if (shared.serviceLevelPct != null) {
-      setServiceLevelPct((prev) => (prev === shared.serviceLevelPct ? prev : shared.serviceLevelPct))
+    if (typeof shared.serviceLevelPct === 'number') {
+      const nextServiceLevel = shared.serviceLevelPct
+      setServiceLevelPct((prev) => (prev === nextServiceLevel ? prev : nextServiceLevel))
     }
     if (shared.supplier !== undefined) {
       const nextSupplier = shared.supplier ?? ''
@@ -389,8 +390,9 @@ export default function EOQPage() {
     }
     setSharedHydrated(true)
     const unsubscribe = subscribeSharedParams((params) => {
-      if (params.serviceLevelPct != null) {
-        setServiceLevelPct((prev) => (prev === params.serviceLevelPct ? prev : params.serviceLevelPct))
+      if (typeof params.serviceLevelPct === 'number') {
+        const nextServiceLevel = params.serviceLevelPct
+        setServiceLevelPct((prev) => (prev === nextServiceLevel ? prev : nextServiceLevel))
       }
       if (params.supplier !== undefined) {
         const supplierValue = params.supplier ?? ''
