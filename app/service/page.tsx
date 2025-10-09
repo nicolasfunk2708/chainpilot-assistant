@@ -14,11 +14,11 @@
 
 'use client'
 
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react' // fix: remove unused useRef import
 import {
   ResponsiveContainer,
   LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip, Legend,
-  ComposedChart, Area, ScatterChart, Scatter, ZAxis, ReferenceLine
+  ComposedChart, Area, ScatterChart, Scatter, ZAxis // fix: drop unused ReferenceLine import
 } from 'recharts'
 
 // ---------------- Types ----------------
@@ -431,7 +431,7 @@ export default function ServiceNWCPage() {
 
     // NWC Größen: Ø per Tag über Horizont
     const avgInvEUR = mean(totalEUR)
-    const avgDemPerDay = mean(totalDem)
+    const _avgDemPerDay = mean(totalDem) // fix: value kept for potential diagnostics
     const avgServedPerDay = mean(totalServ)
     const avgCOGSPerDay = avgServedPerDay * (selected.reduce((s, r) => s + (Number(r.price_unit)||0), 0) / Math.max(1, selected.length)) // grobe Annäherung
     const avgSalesPerDay = avgServedPerDay * (priceFactor * (selected.reduce((s,r)=> s + (Number(r.price_unit)||0),0) / Math.max(1, selected.length)))
@@ -482,14 +482,14 @@ export default function ServiceNWCPage() {
       table
     }
   // deps inkl. Filter & Setup
-  }, [hydrated, simStarted, abcRows, abcClassBySku, demandStats, futureBySku, supplierFilter, abcFilter, skuFilter, horizon, priceFactor, dso, dpo, serviceGlobalPct, usePerClass, svcA, svcB, svcC])
+  }, [hydrated, simStarted, abcRows, abcClassBySku, demandStats, futureBySku, supplierFilter, abcFilter, skuFilter, horizon, priceFactor, dso, dpo, serviceGlobalPct, usePerClass, svcA, svcB, svcC, effectiveSvcPctForSku]) // fix: include helper dependency
 
   // ---- Trade-off: Service vs Inventory (5 Punkte)
   const tradeoff = useMemo(() => {
     if (!runSimulation) return []
     const svcs = [80, 85, 90, 95, 98]
     const baseUsePerClass = usePerClass
-    const baseA = svcA, baseB = svcB, baseC = svcC, baseG = serviceGlobalPct
+    const baseA = svcA, baseB = svcB, baseC = svcC, _baseG = serviceGlobalPct // fix: mark unused global service baseline
 
     const selected = abcRows.filter(r => {
       if (supplierFilter && (r.supplier||'') !== supplierFilter) return false
@@ -564,8 +564,7 @@ export default function ServiceNWCPage() {
       const avgInvEUR = mean(totalEUR)
       return { svc: sv, avgInvEUR }
     })
-  // eslint-disable-next-line
-  }, [runSimulation, abcRows, abcClassBySku, demandStats, futureBySku, supplierFilter, abcFilter, skuFilter, horizon, usePerClass, svcA, svcB, svcC, serviceGlobalPct, future])
+  }, [runSimulation, abcRows, abcClassBySku, demandStats, futureBySku, supplierFilter, abcFilter, skuFilter, horizon, usePerClass, svcA, svcB, svcC, serviceGlobalPct, future]) // fix: cleaned up unused eslint-disable
 
   // ---------------- Render ----------------
   const k = runSimulation?.kpis
@@ -775,7 +774,7 @@ export default function ServiceNWCPage() {
                   <Tooltip
                     contentStyle={{ background: 'rgba(15,15,20,0.95)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, color: 'white' }}
                     labelFormatter={(v) => `Datum: ${fmtDateDE(String(v))}`}
-                    formatter={(val:any, name:any, props:any) => [fmtEuro(Number(val)||0), name]}
+                    formatter={(val:any, name:any, _props:any) => [fmtEuro(Number(val)||0), name]} // fix: mark unused formatter argument
                   />
                   <Legend />
                   <Line type="monotone" dataKey="invEUR" name="Inventory (EUR)" dot={false} strokeWidth={2} />

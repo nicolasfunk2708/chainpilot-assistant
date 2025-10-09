@@ -1,7 +1,8 @@
-# ==============================
-# File: lib/kenny/tools/explain.ts
-# (Formats existing data into explainable cards; purely presentational)
-# ==============================
+// fix: replace hash header with TypeScript comment for lint compliance
+// ==============================
+// File: lib/kenny/tools/explain.ts
+// (Formats existing data into explainable cards; purely presentational)
+// ==============================
 import type { KennyContext, KennyResult } from "../types";
 
 export const explainTool = {
@@ -9,7 +10,8 @@ export const explainTool = {
   description: "Produce explainable summaries based on existing app data (read-only).",
   async run(ctx: KennyContext, params: Record<string, any> = {}): Promise<KennyResult> {
     const { topic, metrics } = params;
-    const text = buildExplanation.tson(topic, metrics);
+    // fix: invoke helper directly to avoid runtime TypeError
+    const text = buildExplanation(topic, metrics);
     return { ok: true, message: "explain:ready", data: { text } };
   },
 };

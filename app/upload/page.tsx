@@ -142,7 +142,7 @@ function classify(rows: AnyRow[]): { kind: 'abc'|'forecast'|null; scoreABC: numb
 
   // Forecast score
   let validDates = 0
-  let uniqDates = new Set<string>()
+  const uniqDates = new Set<string>() // fix: set reference is never reassigned
   if (skuK && dateK && qtyK) {
     const lim = Math.min(rows.length, 300)
     for (let i=0;i<lim;i++){
@@ -224,6 +224,37 @@ function fillRatesABC(item: UploadItem) {
   }
 }
 
+function validateUploadItem(item: UploadItem) {
+  const errors: string[] = []
+  if (item.kindChosen === 'auto') {
+    errors.push('Bitte Dateityp auswählen (ABC oder Forecast).')
+  }
+  if (item.kindChosen === 'abc') {
+    const required = [
+      { key: 'sku', label: 'SKU' },
+      { key: 'stock', label: 'Stock / On Hand' },
+      { key: 'demand', label: 'Demand' },
+      { key: 'price', label: 'Price per Unit' },
+    ] as const
+    required.forEach(({ key, label }) => {
+      const value = (item.abcMapping as Record<string, string | undefined>)[key]
+      if (!value) errors.push(`${label} im Mapping fehlt.`)
+    })
+  }
+  if (item.kindChosen === 'forecast') {
+    const required = [
+      { key: 'sku', label: 'SKU' },
+      { key: 'date', label: 'Date' },
+      { key: 'demand', label: 'Demand/Qty' },
+    ] as const
+    required.forEach(({ key, label }) => {
+      const value = (item.fcstMapping as Record<string, string | undefined>)[key]
+      if (!value) errors.push(`${label} im Mapping fehlt.`)
+    })
+  }
+  return { valid: errors.length === 0, errors }
+}
+
 // ---------------- component ----------------
 export default function UploadPage() {
   const [items, setItems] = useState<UploadItem[]>([])
@@ -267,13 +298,18 @@ export default function UploadPage() {
 
   const saveOne = (it: UploadItem) => {
     const now = Date.now()
+    const validation = validateUploadItem(it)
+    if (!validation.valid) {
+      const combined = validation.errors.join(' ')
+      setMsg(combined)
+      try {
+        window.dispatchEvent(new CustomEvent('cp:upload:error', { detail: { id: it.id, errors: validation.errors } }))
+      } catch {}
+      fireReady('cp:upload:error')
+      return
+    }
 
     if (it.kindChosen === 'abc') {
-      // Pflichtfelder
-      const need = ['sku','stock','demand','price'] as const
-      const miss = need.filter(k => !(it.abcMapping as any)[k])
-      if (miss.length) { setMsg(`ABC: Bitte Pflichtfelder zuordnen: ${miss.join(', ')}`); return }
-
       // Basis → 'price_unit' MUSS gesetzt sein (ABC-Page erwartet das)
       const base = {
         sku: it.abcMapping.sku!,
@@ -353,6 +389,19 @@ export default function UploadPage() {
 
   const saveAll = () => {
     setBusy(true)
+    for (const it of items) {
+      const validation = validateUploadItem(it)
+      if (!validation.valid) {
+        setBusy(false)
+        const message = `Validierung fehlgeschlagen für ${it.name}: ${validation.errors.join(', ')}`
+        setMsg(message)
+        try {
+          window.dispatchEvent(new CustomEvent('cp:upload:error', { detail: { id: it.id, errors: validation.errors } }))
+        } catch {}
+        fireReady('cp:upload:error')
+        return
+      }
+    }
     for (const it of items) saveOne(it)
     setBusy(false)
   }
@@ -390,6 +439,8 @@ export default function UploadPage() {
     return { abc: abcSKUs.size, fc: fcSKUs.size, overlap }
   }, [items])
 
+  const allMappingsValid = useMemo(() => items.every((it) => validateUploadItem(it).valid), [items])
+
   return (
     <div className="px-6 pb-20 pt-4">
       {/* Header */}
@@ -403,7 +454,7 @@ export default function UploadPage() {
         </div>
         <div className="flex gap-2">
           <button onClick={resetAll} className="rounded-xl bg-white/10 hover:bg-white/15 text-white px-3 py-2 text-sm ring-1 ring-white/15">Reset Dataset</button>
-          <button onClick={saveAll} disabled={busy || !items.length}
+          <button onClick={saveAll} disabled={busy || !items.length || !allMappingsValid}
             className="rounded-xl bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] text-white px-3 py-2 text-sm shadow-[0_10px_30px_-10px_rgba(130,77,255,0.6)] disabled:opacity-50">
             Alle speichern
           </button>
@@ -435,6 +486,7 @@ export default function UploadPage() {
         <div className="space-y-6">
           {items.map((it) => {
             const isForecast = it.kindChosen === 'forecast'
+            const validation = validateUploadItem(it)
             const fcMeta = isForecast ? dateRangeAndGranularity(it) : null
             const abcFill = !isForecast ? fillRatesABC(it) : null
 
@@ -465,8 +517,8 @@ export default function UploadPage() {
                       <option value="abc" className="bg-[#0b0b10] text-white">ABC (Stammdaten)</option>
                       <option value="forecast" className="bg-[#0b0b10] text-white">Forecast (Timeseries)</option>
                     </select>
-                    <button onClick={()=> saveOne(it)}
-                      className="rounded-lg bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] hover:brightness-110 text-white px-3 py-1.5 text-sm shadow-[0_8px_24px_-12px_rgba(130,77,255,0.7)]">
+                    <button onClick={()=> saveOne(it)} disabled={busy || !validation.valid}
+                      className="rounded-lg bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] hover:brightness-110 text-white px-3 py-1.5 text-sm shadow-[0_8px_24px_-12px_rgba(130,77,255,0.7)] disabled:opacity-50 disabled:cursor-not-allowed">
                       Speichern
                     </button>
                   </div>
@@ -546,6 +598,17 @@ export default function UploadPage() {
                     </tbody>
                   </table>
                 </div>
+
+                {!validation.valid && (
+                  <div className="mt-4 rounded-2xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-amber-100 text-sm">
+                    <div className="font-semibold mb-1">Mapping unvollständig:</div>
+                    <ul className="list-disc list-inside space-y-1">
+                      {validation.errors.map((err, idx) => (
+                        <li key={idx}>{err}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )
           })}
@@ -583,4 +646,3 @@ function toDE(iso?: string | null) {
   if (!iso) return '–'
   const [y,m,d] = iso.split('-'); return `${d}.${m}.${y}`
 }
-

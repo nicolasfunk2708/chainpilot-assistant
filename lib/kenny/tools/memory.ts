@@ -1,6 +1,7 @@
-# ==============================
-# File: lib/kenny/tools/memory.ts
-# ==============================
+// fix: convert header comment to valid syntax
+// ==============================
+// File: lib/kenny/tools/memory.ts
+// ==============================
 import type { KennyContext, KennyResult } from "../types";
 
 const MEM_KEY = "cp.kenny.mem";
@@ -15,7 +16,7 @@ function writeMem(obj: any) {
 export const memoryTool = {
   name: "memory",
   description: "Lightweight notes for Kenny (non-destructive, separate namespace).",
-  async run(ctx: KennyContext, params: Record<string, any> = {}): Promise<KennyResult> {
+  async run(_ctx: KennyContext, params: Record<string, any> = {}): Promise<KennyResult> { // fix: context unused in memory tool
     const { op = "get", key, value } = params;
     const mem = readMem();
     if (op === "set" && key) { mem[key] = value; writeMem(mem); }

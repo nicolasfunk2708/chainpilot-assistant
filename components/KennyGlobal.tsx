@@ -5,14 +5,15 @@ import React, { PropsWithChildren } from 'react'
 import AgentProvider from '@/components/AgentProvider'
 import KennyBubble from '@/components/KennyBubble'
 import AppKennyEventBridge from '@/components/AppKennyEventBridge'
-import uiBridgeInstaller from '@/components/uiBridge'
+// fix: use shared UiBridge installer from Kenny tools
+import { UiBridgeInstaller } from '@/lib/kenny/tools/uiBridge'
 
 export default function KennyGlobal({ children }: PropsWithChildren) {
   return (
     <AgentProvider>
       {/* Globale Event-Bridges */}
       <AppKennyEventBridge />
-      <uiBridgeInstaller />
+      <UiBridgeInstaller />
 
       {/* Kenny-UI */}
       <KennyBubble />
@@ -22,4 +23,3 @@ export default function KennyGlobal({ children }: PropsWithChildren) {
     </AgentProvider>
   )
 }
-

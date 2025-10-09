@@ -31,9 +31,14 @@ export default function KennyConsole() {
     const pull = () => setAbcSummary(readJSON('cp.abc.summary', null));
     pull();
     const onSum = () => pull();
+    // fix: capture storage listener for proper cleanup
+    const onStorage = (e: StorageEvent) => { if (e.key === 'cp.abc.summary') pull(); };
     window.addEventListener('cp:abc:summary', onSum as EventListener);
-    window.addEventListener('storage', (e) => { if (e.key === 'cp.abc.summary') pull(); });
-    return () => window.removeEventListener('cp:abc:summary', onSum as EventListener);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('cp:abc:summary', onSum as EventListener);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   useEffect(() => {

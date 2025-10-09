@@ -1,9 +1,10 @@
-# ==============================
-# File: lib/kenny/agent.ts
-# ==============================
+// fix: replace invalid header comment for compatibility with TypeScript
+// ==============================
+// File: lib/kenny/agent.ts
+// ==============================
 import type { KennyContext, KennyTool, KennyThought, KennyResult, KennyToolCall } from "./types";
 import { KENNY_SYSTEM_PROMPT } from "./prompts/system";
-import { uiBridge } from "./tools/uiBridge";
+import { uiBridgeTool } from "./tools/uiBridge";
 import { dataCatalog } from "./tools/dataCatalog";
 import { forecastTool } from "./tools/forecast";
 import { inventoryTool } from "./tools/inventory";
@@ -12,8 +13,16 @@ import { exportTool } from "./tools/export";
 import { explainTool } from "./tools/explain";
 import { memoryTool } from "./tools/memory";
 
+// fix: ensure TOOLKIT only contains valid KennyTool implementations
 const TOOLKIT: Record<string, KennyTool> = Object.fromEntries([
-  uiBridge, dataCatalog, forecastTool, inventoryTool, simulateTool, exportTool, explainTool, memoryTool,
+  uiBridgeTool,
+  dataCatalog,
+  forecastTool,
+  inventoryTool,
+  simulateTool,
+  exportTool,
+  explainTool,
+  memoryTool,
 ].map(t => [t.name, t]));
 
 export class KennyAgent {

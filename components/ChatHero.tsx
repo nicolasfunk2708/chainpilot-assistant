@@ -74,6 +74,10 @@ export default function ChatHero() {
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const messagesEndRef = useRef<HTMLDivElement | null>(null)
+  const typewriterTimerRef = useRef<number | null>(null)
+  const typewriterTargetRef = useRef<string>('') // fix: track current typewriter target
+  const typewriterIndexRef = useRef(0)
 
   const [mounted, setMounted] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -87,6 +91,8 @@ export default function ChatHero() {
 
   // reveal-on-hover
   const [ghostAnswer, setGhostAnswer] = useState<string>('')
+  const [displayedAnswer, setDisplayedAnswer] = useState<string>('') // fix: typed output
+  const [isTypingAnswer, setIsTypingAnswer] = useState(false)
 
   // nudge timer
   const [nudgeVisible, setNudgeVisible] = useState(false)
@@ -106,21 +112,23 @@ export default function ChatHero() {
   // ----- sessionId + persistente letzte Antwort laden + Intro-Entscheidung -----
   const [sessionId, setSessionId] = useState<string>('')
   useEffect(() => {
+    let cancelled = false
     try {
       let id = sessionStorage.getItem(SESSION_ID_KEY)
       if (!id) {
         id = self.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)
         sessionStorage.setItem(SESSION_ID_KEY, id)
       }
-      setSessionId(id)
+      if (!cancelled) setSessionId(id)
 
       // Memory laden
       let hasMem = false
       const raw = sessionStorage.getItem(CHAT_MEMORY_PREFIX + id)
       if (raw) {
         const saved = JSON.parse(raw) as { lastAssistant?: string; lastUser?: string }
-        if (saved.lastAssistant) {
+        if (saved.lastAssistant && !cancelled) {
           setHistory([{ role: 'assistant', content: saved.lastAssistant }])
+          setDisplayedAnswer(saved.lastAssistant)
           hasMem = true
         }
       }
@@ -129,17 +137,28 @@ export default function ChatHero() {
       if (!hasMem) {
         const seen = sessionStorage.getItem(INTRO_SEEN_KEY)
         if (!seen) {
-          setIntroVisible(true)
+          if (!cancelled) setIntroVisible(true)
           sessionStorage.setItem(INTRO_SEEN_KEY, '1')
         }
       }
-    } catch {}
+    } catch (error) {
+      console.warn('[ChatHero] Session setup failed:', error)
+    }
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   useEffect(() => {
     const t1 = setTimeout(() => setMounted(true), APPEAR_DELAY)
     const t2 = setTimeout(() => setLoading(false), FAKE_BUFFER_MS)
     return () => { clearTimeout(t1); clearTimeout(t2) }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      stopTypewriter()
+    }
   }, [])
 
   // Nudge scheduling
@@ -152,6 +171,28 @@ export default function ChatHero() {
     return cancelNudge
   }, [loading, isStreaming, introVisible, pendingUser, history])
 
+  useEffect(() => {
+    if (isTypingAnswer) return
+    if (!history.length) {
+      setDisplayedAnswer('')
+      return
+    }
+    const latest = history[history.length - 1].content
+    setDisplayedAnswer(prev => (prev || latest))
+  }, [history, isTypingAnswer])
+
+  useEffect(() => {
+    if (pendingUser || isStreaming || assistantStream) {
+      scrollToEnd()
+    }
+  }, [pendingUser, isStreaming, assistantStream])
+
+  useEffect(() => {
+    if (history.length) {
+      scrollToEnd()
+    }
+  }, [history.length])
+
   const intro =
     "Hi, ich bin Kenny. Lade eine CSV/XLSX hoch – ich helfe beim Mapping, ABC & EOQ und zeige dir schnelle Hebel für Service & Kapital."
 
@@ -161,7 +202,58 @@ export default function ChatHero() {
       if (!sessionId) return
       const payload = { lastAssistant, lastUser }
       sessionStorage.setItem(CHAT_MEMORY_PREFIX + sessionId, JSON.stringify(payload))
-    } catch {}
+    } catch (error) {
+      console.warn('[ChatHero] Persist failed:', error)
+    }
+  }
+
+  const stopTypewriter = () => {
+    if (typewriterTimerRef.current != null) {
+      window.clearTimeout(typewriterTimerRef.current)
+      typewriterTimerRef.current = null
+    }
+    typewriterTargetRef.current = ''
+    typewriterIndexRef.current = 0
+  }
+
+  const animateAnswer = (text: string) => {
+    if (text.length <= 160) {
+      stopTypewriter()
+      setDisplayedAnswer(text)
+      setIsTypingAnswer(false)
+      return
+    }
+
+    stopTypewriter()
+    typewriterTargetRef.current = text
+    typewriterIndexRef.current = 0
+    setDisplayedAnswer('')
+    setIsTypingAnswer(true)
+
+    const tick = () => {
+      const target = typewriterTargetRef.current
+      if (!target) {
+        setIsTypingAnswer(false)
+        return
+      }
+      typewriterIndexRef.current = Math.min(target.length, typewriterIndexRef.current + 3)
+      const slice = target.slice(0, typewriterIndexRef.current)
+      setDisplayedAnswer(slice)
+      if (slice.length >= target.length) {
+        stopTypewriter()
+        setIsTypingAnswer(false)
+        return
+      }
+      typewriterTimerRef.current = window.setTimeout(tick, 18)
+    }
+
+    typewriterTimerRef.current = window.setTimeout(tick, 18)
+  }
+
+  const scrollToEnd = () => {
+    requestAnimationFrame(() => {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    })
   }
 
   async function send() {
@@ -169,6 +261,7 @@ export default function ChatHero() {
     const text = inputRef.current.value.trim()
     if (!text || isStreaming) return
     cancelNudge()
+    stopTypewriter()
     setPendingUser(text)
     inputRef.current.value = ''
 
@@ -191,15 +284,20 @@ export default function ChatHero() {
       setHistory([{ role: 'assistant', content: reply }])
       setAssistantStream('')
       persistLastAnswer(reply, text)
-    } catch (e) {
+      animateAnswer(reply)
+      scrollToEnd()
+    } catch (error) { // fix: log and handle gracefully
       const msg = 'Sorry — Kenny ist gerade nicht erreichbar.'
       setAssistantStream(msg)
       setHistory([{ role: 'assistant', content: msg }])
       persistLastAnswer(msg)
+      setDisplayedAnswer(msg)
+      console.warn('[ChatHero] send failed:', error)
     } finally {
       setIsStreaming(false)
       setPendingUser('')
       queueNudge()
+      scrollToEnd()
     }
   }
 
@@ -220,6 +318,8 @@ export default function ChatHero() {
     } catch {}
     setHistory([])
     setAssistantStream('')
+    stopTypewriter()
+    setDisplayedAnswer('')
     setPendingUser('')
     setGhostAnswer('')
     setTyped1Done(false)
@@ -335,9 +435,10 @@ export default function ChatHero() {
               {/* Nur letzte Assistant-Antwort anzeigen */}
               {history.length > 0 ? (
                 <div className="max-w-[85%] rounded-2xl bg-white/5 p-4 text-[15px] text-white/90 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-                  {history[history.length - 1].content}
+                  {isTypingAnswer ? displayedAnswer : (displayedAnswer || history[history.length - 1].content)}
                 </div>
               ) : null}
+              <div ref={messagesEndRef} />
             </div>
           </div>
         </div>
@@ -407,4 +508,3 @@ export default function ChatHero() {
     </div>
   )
 }
-

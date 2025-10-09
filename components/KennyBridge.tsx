@@ -1,8 +1,10 @@
-# =============================================================
-# MINIMAL WIRING (Assistant) – nicht invasiv
-# =============================================================
-# File: components/KennyBridge.tsx
-# (Kleine Hilfskomponente, die in den bestehenden Assistant eingebunden wird)
+'use client'
+// fix: mark KennyBridge as client component and replace invalid header
+// =============================================================
+// MINIMAL WIRING (Assistant) – nicht invasiv
+// =============================================================
+// File: components/KennyBridge.tsx
+// (Kleine Hilfskomponente, die in den bestehenden Assistant eingebunden wird)
 import React from "react";
 import { KennyAgent } from "@/lib/kenny/agent";
 import type { KennyMode } from "@/lib/kenny/types";
@@ -31,7 +33,7 @@ export default function KennyBridge({ enabled = true, mode = "advisor", onOutput
     };
     window.addEventListener("cp:kenny:intent", handler as any);
     return () => window.removeEventListener("cp:kenny:intent", handler as any);
-  }, [enabled]);
+  }, [enabled, onOutput]); // fix: track onOutput dependency for effect
 
   return null; // UI-neutral
 }

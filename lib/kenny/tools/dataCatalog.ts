@@ -1,6 +1,7 @@
-# ==============================
-# File: lib/kenny/tools/dataCatalog.ts
-# ==============================
+// fix: use TypeScript-compatible header comments
+// ==============================
+// File: lib/kenny/tools/dataCatalog.ts
+// ==============================
 import type { KennyContext, KennyResult } from "../types";
 
 const SAFE_KEYS = [
@@ -26,7 +27,7 @@ function safeReadLS(key: string) {
 export const dataCatalog = {
   name: "dataCatalog",
   description: "Read-only snapshot of important ChainPilot storage keys.",
-  async run(ctx: KennyContext): Promise<KennyResult> {
+  async run(_ctx: KennyContext): Promise<KennyResult> { // fix: context unused but kept for API compatibility
     const snapshot: Record<string, any> = {};
     for (const k of SAFE_KEYS) snapshot[k] = safeReadLS(k);
     return { ok: true, message: "snapshot", data: snapshot };

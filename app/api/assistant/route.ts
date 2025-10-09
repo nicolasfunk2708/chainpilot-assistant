@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
         },
       },
     )
-  } catch (e: any) {
+  } catch (_err: any) { // fix: rename unused catch parameter for lint compliance
     return new Response('Bad request', { status: 400 })
   }
 }
