@@ -41,6 +41,12 @@ const ActivityIcon = (p: React.SVGProps<SVGSVGElement>) => (
     <path d="M22 12H18l-3 7-4-14-3 7H2" />
   </svg>
 )
+const CompassIcon = (p: React.SVGProps<SVGSVGElement>) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" {...p}>
+    <circle cx="12" cy="12" r="10" />
+    <polygon points="12 6 16 12 12 18 8 12" />
+  </svg>
+)
 
 const items: Item[] = [
   { href: '/', label: 'Start', Icon: HomeIcon },
@@ -49,6 +55,7 @@ const items: Item[] = [
   { href: '/eoq', label: 'EOQ & Reorder', Icon: ReorderIcon },
   { href: '/service', label: 'Service & NWC', Icon: CoinsIcon },
   { href: '/forecast', label: 'Forecasting', Icon: ActivityIcon },
+  { href: '/what-if', label: 'What-If Studio', Icon: CompassIcon },
 ]
 
 export default function SidebarNav() {
