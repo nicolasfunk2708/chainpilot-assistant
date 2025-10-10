@@ -27,6 +27,7 @@ export type AgentCommand =
   | { type: 'toast'; level?: 'info' | 'success' | 'warning' | 'error'; message: string }
   | { type: 'notify'; message: string; ctaHref?: string; ctaLabel?: string }
   | { type: 'render'; spec: any }
+  | { type: 'simulate'; payload: any }
 
 // ---------------- Prompt ----------------
 const SYSTEM_PROMPT = `
@@ -198,6 +199,22 @@ function quickIntent(prompt: string, ctx?: any): { summary: string; commands: Ag
 
   const wantEOQ = /eoq|bestell|reorder|reichweite|coverage|bestand|rop|sicherheits|servicelevel/.test(p)
   const wantABC = /abc|pareto|acv|klass/.test(p)
+
+  const simulateMatch = /(simulate|simulation|service level|servicelevel)/.test(p)
+  const serviceMatch = p.match(/(\d{2,3})\s*%/)
+
+  if (simulateMatch) {
+    const level = serviceMatch ? Math.min(0.999, Math.max(0.5, Number(serviceMatch[1] || 95) / 100)) : undefined
+    return {
+      summary: 'Simulation gestartet',
+      commands: [
+        { type: 'toast', level: 'info', message: 'Running service level simulation…' },
+        { type: 'render', spec: { kind: 'message', title: 'Simulation', text: 'Kenny startet eine Servicelevel-Simulation.' } },
+        { type: 'simulate', payload: level ? { service_level: level } : {} },
+        { type: 'notify', message: 'Simulation completed. Open in What-If Studio.', ctaHref: '/what-if', ctaLabel: 'Open in What-If Studio' },
+      ],
+    }
+  }
 
   // Top N
   const topMatch = p.match(/top\s*(\d+)|(\d+)\s*(artikel|skus?|positionen)/i)

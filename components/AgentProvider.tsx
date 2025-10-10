@@ -27,6 +27,7 @@ export type AgentCommand =
   | { type: 'toast'; level?: 'info' | 'success' | 'warning' | 'error'; message: string }
   | { type: 'notify'; message: string; ctaHref?: string; ctaLabel?: string }
   | { type: 'render'; spec: any }
+  | { type: 'simulate'; payload: any }
 
 type AgentContextType = {
   run: (
@@ -126,6 +127,10 @@ function dispatchCommand(cmd: AgentCommand) {
   }
   if (cmd.type === 'render') {
     window.dispatchEvent(new CustomEvent('cp:kenny:render', { detail: { spec: (cmd as any).spec } }))
+    return
+  }
+  if (cmd.type === 'simulate') {
+    window.dispatchEvent(new CustomEvent('cp:whatif:prompt', { detail: cmd.payload || {} }))
     return
   }
 }

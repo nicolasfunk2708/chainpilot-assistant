@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { buildWhatIfUrl, getActiveSimulationFilters } from '@/lib/utils/filters';
 
 type Msg = { id: string; role: 'user' | 'kenny'; text: string; ts: number };
 
@@ -91,10 +92,58 @@ export default function KennyConsole() {
       `Mindest-Coverage (${mode === 'coverage' ? 'Tage' : '× LT'}) gesetzt · A:${fmt(A)} B:${fmt(B)} C:${fmt(C)}.`
     );
   }
-  function startSimulation() {
-    writeJSON('cp.eoq.simStarted', true);
-    dispatch('cp:eoq:param:changed');
-    reply('Simulation gestartet/neu berechnet.');
+  async function startSimulation(forcedServiceLevel?: number) {
+    reply('Starte Servicelevel-Simulation…');
+    try {
+      const filters = getActiveSimulationFilters()
+      const baseServicePct = readJSON<number>('cp.eoq.serviceLevelPct', 95)
+      const payload: Record<string, any> = {
+        serviceLevel: forcedServiceLevel ?? (baseServicePct / 100),
+      }
+      if (filters) payload.filters = filters
+      const res = await fetch('/api/simulation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const json = await res.json()
+      if (!json.ok) throw new Error(json.error || 'Simulation failed')
+      const baseline = json.baseline ?? json.kpis ?? json.result
+      if (!baseline) throw new Error('Simulation response missing baseline')
+      const fillRate = Number(baseline.fillRate ?? 0)
+      const fillPct = fillRate > 1 ? fillRate : fillRate * 100
+      const summaryParts = [
+        `Fill Rate ${fillPct.toFixed(1)} %`,
+        `Backorders ${Number(baseline.expectedBackorders ?? 0).toFixed(1)}`,
+        `Safety Stock ${Number(baseline.safetyStock ?? 0).toFixed(1)}`,
+        `ROP ${Number(baseline.reorderPoint ?? 0).toFixed(1)}`,
+      ]
+      const metaFiltersRaw = json.meta?.filtersUsed
+      const metaFilters = metaFiltersRaw && !(metaFiltersRaw as any).all
+        ? {
+            supplierIds: Array.isArray(metaFiltersRaw.supplierIds) ? metaFiltersRaw.supplierIds : undefined,
+            skuIds: Array.isArray(metaFiltersRaw.skuIds) ? metaFiltersRaw.skuIds : undefined,
+          }
+        : undefined
+      const activeFilters = filters ?? metaFilters
+      const filterInfo = (() => {
+        if (!activeFilters) return ''
+        const bits: string[] = []
+        if (activeFilters.supplierIds?.length) bits.push(`Sup=${activeFilters.supplierIds.join(',')}`)
+        if (activeFilters.skuIds?.length) bits.push(`SKU=${activeFilters.skuIds.join(',')}`)
+        return bits.length ? `Filter: ${bits.join(' · ')}` : ''
+      })()
+      const inputLevel = json.inputs?.serviceLevel ?? payload.serviceLevel
+      const link = buildWhatIfUrl(activeFilters ?? undefined, { serviceLevel: inputLevel })
+      const message = ['Simulation fertig', summaryParts.join(' · '), filterInfo, `Open in What-If Studio: ${link}`]
+        .filter(Boolean)
+        .join(' · ')
+      reply(message)
+      const detail = { ...json, filtersUsed: activeFilters ?? { all: true } }
+      window.dispatchEvent(new CustomEvent('cp:simulation:result', { detail }))
+    } catch (error: any) {
+      reply(`Simulation fehlgeschlagen: ${error?.message || 'Unbekannter Fehler'}`)
+    }
   }
 
   type Filters = {
@@ -138,7 +187,10 @@ export default function KennyConsole() {
     let m = t.match(/service(level)?[^0-9]*([0-9]+([,.][0-9])?)/);
     if (m) {
       const v = normalizeNumber(m[2]);
-      if (Number.isFinite(v)) setServiceLevel(v);
+      if (Number.isFinite(v)) {
+        setServiceLevel(v);
+        startSimulation(v / 100);
+      }
       return;
     }
 
@@ -218,6 +270,34 @@ export default function KennyConsole() {
     // Simulation starten
     if (/simulation.*start|start.*simulation|recalc|neu berechnen/.test(t)) {
       startSimulation();
+      return;
+    }
+
+    if (t.startsWith('simulate')) {
+      const match = t.match(/(\d{2,3})\s*%/)
+      if (match) {
+        const lvl = Math.min(99.9, Math.max(50, Number(match[1]))) / 100
+        startSimulation(lvl)
+      } else {
+        startSimulation();
+      }
+      return;
+    }
+
+    if (/servicelevel.*what[-\s]*if|what[-\s]*if.*service|what[-\s]*if.*simulation/.test(t)) {
+      try {
+        const matchPercent = t.match(/(\d{2,3})\s*%/)
+        if (matchPercent) {
+          const lvl = Math.min(99.9, Math.max(50, Number(matchPercent[1]))) / 100
+          startSimulation(lvl)
+        } else {
+          startSimulation()
+        }
+        window.dispatchEvent(new CustomEvent('cp:whatif:prompt', { detail: { prompt: text } }));
+        reply('Starte What-If Simulation…');
+      } catch {
+        reply('Konnte das What-If Studio nicht öffnen.');
+      }
       return;
     }
 
