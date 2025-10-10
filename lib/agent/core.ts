@@ -24,7 +24,7 @@ export type AgentResponse = {
 let lastForecast: ForecastBatchResult | null = null
 let lastPolicy: Policy | null = null
 let lastOrders: OrderLine[] = []
-let lastSimulation: { level: number; baseline: any; filters?: Filter } | null = null
+let lastSimulation: { level: number; result: any; filters?: Filter } | null = null
 let lastOptimization: { recommendation: string; chart: any; worldNotes?: string[] } | null = null
 
 function formatCurrency(value: number) {
@@ -278,13 +278,25 @@ async function handleRecommendPolicy(parsed: ParsedIntent): Promise<AgentRespons
 }
 
 async function callSimulation(level: number, filters?: Filter) {
-  const response = await fetch('/api/simulation', {
+  const payload: Record<string, any> = {
+    policy: 'EOQ_ROP',
+    serviceLevel: level,
+  }
+  if (filters) payload.filters = filters
+  const response = await fetch('/api/simulate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ serviceLevel: level, filters }),
+    body: JSON.stringify(payload),
   })
-  if (!response.ok) throw new Error('Simulation API error')
-  return response.json()
+  const json = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = json?.hint || json?.error || 'Simulation API error'
+    const error = new Error(message)
+    ;(error as any).status = response.status
+    ;(error as any).hint = json?.hint
+    throw error
+  }
+  return json as { series: any[]; kpis: any; meta: any; params: any }
 }
 
 async function handleSimulate(parsed: ParsedIntent, prompt: AgentPrompt): Promise<AgentResponse> {
@@ -292,15 +304,14 @@ async function handleSimulate(parsed: ParsedIntent, prompt: AgentPrompt): Promis
   const filters = mergeFilters(parsed, prompt)
   const data = await callSimulation(level, filters)
 
-  const baseline = data.baseline ?? data.result ?? data
-  lastSimulation = { level, baseline, filters }
-  const fillRate = Number(baseline.fillRate ?? 0)
-  const ebo = Number(baseline.expectedBackorders ?? 0)
-  const safety = Number(baseline.safetyStock ?? 0)
-  const rop = Number(baseline.reorderPoint ?? 0)
+  lastSimulation = { level, result: data, filters }
+  const fillRate = Number(data.kpis?.fillRate ?? 0)
+  const ebo = Number(data.kpis?.expectedBackorders ?? 0)
+  const safety = Number(data.kpis?.safetyStock ?? 0)
+  const rop = Number(data.meta?.reorderPointUsed ?? 0)
   const why = buildWhyClause([
     `Fill Rate ${(fillRate * 100).toFixed(1)} %`,
-    `VaR ${Number(baseline.inventoryValue ?? 0).toFixed(0)} €`,
+    `Kapitalbindung ${formatCurrency(data.kpis?.capitalTiedAvg ?? 0)}`,
   ])
 
   return {
@@ -313,7 +324,7 @@ async function handleSimulate(parsed: ParsedIntent, prompt: AgentPrompt): Promis
         payload: {
           items: [
             { label: 'Fill Rate', value: `${(fillRate * 100).toFixed(1)} %` },
-            { label: 'EBO', value: ebo.toFixed(1) },
+            { label: 'Backorders', value: ebo.toFixed(1) },
             { label: 'Safety Stock', value: safety.toFixed(0) },
             { label: 'ROP', value: rop.toFixed(0) },
           ],
@@ -329,15 +340,25 @@ async function handleSimulate(parsed: ParsedIntent, prompt: AgentPrompt): Promis
 
 async function handleOptimizeCapital(parsed: ParsedIntent, prompt: AgentPrompt): Promise<AgentResponse> {
   const filters = mergeFilters(parsed, prompt)
-  const levels = [0.8, 0.85, 0.9, 0.92, 0.94, 0.95, 0.96, 0.98]
+  const levels = Array.from({ length: 15 }, (_, i) => 0.8 + (i * 0.18) / 14)
   const results = []
+  let validationHint: string | null = null
   for (const level of levels) {
     try {
       const data = await callSimulation(level, filters)
-      const baseline = data.baseline ?? data.result ?? data
-      results.push({ level, baseline })
-    } catch (error) {
+      results.push({ level, result: data })
+    } catch (error: any) {
+      if (error?.status === 422) {
+        validationHint = error?.hint ? JSON.stringify(error.hint) : 'Validation error'
+        break
+      }
       console.warn('[agent] optimize_capital simulation failed', error)
+    }
+  }
+  if (validationHint) {
+    return {
+      summary: `Simulation abgebrochen: ${validationHint}. Bitte Eingaben prüfen.`,
+      usedTools: ['simulation_api'],
     }
   }
   if (!results.length) {
@@ -345,26 +366,26 @@ async function handleOptimizeCapital(parsed: ParsedIntent, prompt: AgentPrompt):
   }
 
   const reference = results.find((item) => Math.abs(item.level - 0.95) < 0.001) ?? results[results.length - 1]
-  const baseValue = Number(reference.baseline.inventoryValue ?? 0)
+  const baseValue = Number(reference.result.kpis?.capitalTiedAvg ?? 0)
   let recommendation = reference
   for (const candidate of results) {
-    const candidateValue = Number(candidate.baseline.inventoryValue ?? baseValue)
+    const candidateValue = Number(candidate.result.kpis?.capitalTiedAvg ?? baseValue)
     const valueDrop = baseValue > 0 ? (baseValue - candidateValue) / baseValue : 0
-    const fillDrop = Number(reference.baseline.fillRate ?? 0) - Number(candidate.baseline.fillRate ?? 0)
+    const fillDrop = Number(reference.result.kpis?.fillRate ?? 0) - Number(candidate.result.kpis?.fillRate ?? 0)
     if (valueDrop > 0.08 && fillDrop <= 0.02) {
       recommendation = candidate
       break
     }
   }
 
-  const recommendedValue = Number(recommendation.baseline.inventoryValue ?? baseValue)
-  const fillDelta = (Number(reference.baseline.fillRate ?? 0) - Number(recommendation.baseline.fillRate ?? 0)) * 100
+  const recommendedValue = Number(recommendation.result.kpis?.capitalTiedAvg ?? baseValue)
+  const fillDelta = (Number(reference.result.kpis?.fillRate ?? 0) - Number(recommendation.result.kpis?.fillRate ?? 0)) * 100
   const valueDeltaPct = baseValue > 0 ? ((baseValue - recommendedValue) / baseValue) * 100 : 0
 
   const chartData = results.map((entry) => ({
     serviceLevel: Math.round(entry.level * 100),
-    inventoryValue: Number(entry.baseline.inventoryValue ?? 0),
-    fillRate: Number(entry.baseline.fillRate ?? 0) * 100,
+    inventoryValue: Number(entry.result.kpis?.capitalTiedAvg ?? 0),
+    fillRate: Number(entry.result.kpis?.fillRate ?? 0) * 100,
   }))
 
   const summary = `Bei ${Math.round(reference.level * 100)} % hältst du ≈ ${formatCurrency(baseValue)}. ${Math.round(recommendation.level * 100)} % senkt die Kapitalbindung um ${valueDeltaPct.toFixed(1)} % bei ΔFill ${fillDelta.toFixed(1)} %.`
@@ -499,8 +520,11 @@ async function handleExplainResult(): Promise<AgentResponse> {
     }
   }
   if (lastSimulation) {
-    const baseline = lastSimulation.baseline
-    const summary = `Simulation bei ${Math.round(lastSimulation.level * 100)} % ergibt Fill ${(baseline.fillRate * 100).toFixed(1)} %, Sicherheitsbestand ${baseline.safetyStock.toFixed(0)}, ROP ${baseline.reorderPoint.toFixed(0)}.`
+    const baseline = lastSimulation.result
+    const fillRate = Number(baseline.kpis?.fillRate ?? 0)
+    const safety = Number(baseline.kpis?.safetyStock ?? 0)
+    const rop = Number(baseline.meta?.reorderPointUsed ?? 0)
+    const summary = `Simulation bei ${Math.round(lastSimulation.level * 100)} % ergibt Fill ${(fillRate * 100).toFixed(1)} %, Sicherheitsbestand ${safety.toFixed(0)}, ROP ${rop.toFixed(0)}.`
     return {
       summary,
       usedTools: ['simulation_api'],

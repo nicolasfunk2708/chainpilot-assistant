@@ -34,7 +34,7 @@ export type Aggregate = {
 type SupplierOption = { id: string; name: string; skuCount: number }
 type SkuOption = { id: string; name: string; supplierId?: string }
 
-type ForecastPoint = { sku?: string | null; date?: string | null; demand?: number | null }
+export type ForecastPoint = { sku?: string | null; date?: string | null; demand?: number | null }
 export type ForecastStats = Map<string, { mu: number; sigma: number }>
 
 export type InventoryRecord = {
@@ -174,6 +174,29 @@ function readForecastStats(): ForecastStats {
     stats.set(sku, { mu, sigma })
   })
   return stats
+}
+
+/** Liefert Forecast-Zeitreihen (zukünftige Nachfragepunkte) je SKU. */
+export function getForecastSeriesMap(limit = 180): Map<string, Array<{ date: string; demand: number }>> {
+  const points = ensureArray<ForecastPoint>(readStorage(FORECAST_KEY))
+  const series = new Map<string, Array<{ date: string; demand: number }>>()
+  for (const pt of points) {
+    const sku = String(pt?.sku ?? '').trim()
+    if (!sku) continue
+    const rawDate = typeof pt?.date === 'string' ? pt.date.slice(0, 10) : null
+    if (!rawDate) continue
+    const demand = Number(pt?.demand ?? 0)
+    if (!Number.isFinite(demand)) continue
+    if (!series.has(sku)) series.set(sku, [])
+    series.get(sku)!.push({ date: rawDate, demand: Math.max(0, demand) })
+  }
+  series.forEach((arr, key) => {
+    arr.sort((a, b) => a.date.localeCompare(b.date))
+    if (limit > 0 && arr.length > limit) {
+      series.set(key, arr.slice(0, limit))
+    }
+  })
+  return series
 }
 
 function readGlobalHoldingRate() {

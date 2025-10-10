@@ -36,6 +36,7 @@ class NumberSchema implements Schema<number> {
   private minValue: number | null = null
   private maxValue: number | null = null
   private positiveOnly = false
+  private finiteOnly = false
 
   min(value: number) {
     this.minValue = value
@@ -44,6 +45,11 @@ class NumberSchema implements Schema<number> {
 
   max(value: number) {
     this.maxValue = value
+    return this
+  }
+
+  finite() {
+    this.finiteOnly = true
     return this
   }
 
@@ -61,6 +67,9 @@ class NumberSchema implements Schema<number> {
     if (typeof value !== 'number' || Number.isNaN(value)) {
       issues.push({ path: [], message: 'Expected number' })
     } else {
+      if (this.finiteOnly && !Number.isFinite(value)) {
+        issues.push({ path: [], message: 'Must be finite' })
+      }
       if (this.positiveOnly && value <= 0) {
         issues.push({ path: [], message: 'Must be greater than 0' })
       }
@@ -144,6 +153,39 @@ class ObjectSchema<T extends Record<string, any>> implements Schema<T> {
   }
 }
 
+class PreprocessSchema<T> implements Schema<T> {
+  constructor(private readonly transform: (value: unknown) => unknown, private readonly inner: Schema<T>) {}
+
+  min(value: number) {
+    if (typeof (this.inner as any).min === 'function') {
+      ;(this.inner as any).min(value)
+    }
+    return this
+  }
+
+  max(value: number) {
+    if (typeof (this.inner as any).max === 'function') {
+      ;(this.inner as any).max(value)
+    }
+    return this
+  }
+
+  finite() {
+    if (typeof (this.inner as any).finite === 'function') {
+      ;(this.inner as any).finite()
+    }
+    return this
+  }
+
+  optional(): Schema<T | undefined> {
+    return new OptionalSchema(this)
+  }
+
+  safeParse(value: unknown): SafeParseResult<T> {
+    return this.inner.safeParse(this.transform(value))
+  }
+}
+
 export const z = {
   string() {
     return new StringSchema()
@@ -158,5 +200,8 @@ export const z = {
     return new ObjectSchema(
       shape as any,
     ) as unknown as ObjectSchema<{ [K in keyof T]: T[K] extends Schema<infer U> ? U : never }>
+  },
+  preprocess<T>(transform: (value: unknown) => unknown, schema: Schema<T>) {
+    return new PreprocessSchema(transform, schema)
   },
 }
