@@ -74,13 +74,13 @@ export const SimulationResultSchema = {
     const inventoryValue = ensureFiniteNumber(raw.inventoryValue, 0, 0)
     const safetyStock = ensureFiniteNumber(raw.safetyStock, 0, 0)
     const reorderPoint = ensureFiniteNumber(raw.reorderPoint, 0, 0)
-  const seriesRaw = Array.isArray(raw.series) ? raw.series : []
-  const series = seriesRaw
-    .map((point: any) => ({
+    const seriesRaw = Array.isArray(raw.series) ? raw.series : []
+    const series = seriesRaw
+      .map((point: any) => ({
         x: typeof point?.x === 'string' ? point.x : String(point?.x ?? ''),
         y: ensureFiniteNumber(point?.y, 0),
       }))
-      .filter((point) => Number.isFinite(point.y))
+      .filter((point: { y: number }) => Number.isFinite(point.y))
 
     const carryingCostAnnual = ensureFiniteNumber(raw.carryingCostAnnual, 0, 0)
 

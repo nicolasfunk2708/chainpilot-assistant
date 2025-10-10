@@ -27,6 +27,7 @@ export type AgentCommand =
   | { type: 'toast'; level?: 'info' | 'success' | 'warning' | 'error'; message: string }
   | { type: 'notify'; message: string; ctaHref?: string; ctaLabel?: string }
   | { type: 'render'; spec: any }
+  | { type: 'simulate'; payload: any }
 
 // ---------------- Prompt ----------------
 const SYSTEM_PROMPT = `

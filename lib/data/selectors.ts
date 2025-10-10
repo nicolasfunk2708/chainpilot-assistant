@@ -264,7 +264,10 @@ export function getInventoryAggregate(filters?: Filter): Aggregate {
 }
 
 /** Liefert Supplier- und SKU-Auswahllisten für das What-If Studio. */
-export function getOptions(): { suppliers: SupplierOption[]; skus: SkuOption[] } {
+export function getOptions(): {
+  suppliers: Array<{ id: string; name: string; skuCount: number }>
+  skus: Array<{ id: string; name: string; supplierId?: string }>
+} {
   const rows = readRows()
   const supplierMap = new Map<string, { name: string; skuCount: number }>()
   const skus: SkuOption[] = []

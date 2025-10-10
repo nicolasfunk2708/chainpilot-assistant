@@ -1,5 +1,3 @@
-'use client'
-
 type Issue = { path: string[]; message: string }
 type SafeParseSuccess<T> = { success: true; data: T }
 type SafeParseFailure = { success: false; error: { issues: Issue[] } }
@@ -37,6 +35,7 @@ class StringSchema implements Schema<string> {
 class NumberSchema implements Schema<number> {
   private minValue: number | null = null
   private maxValue: number | null = null
+  private positiveOnly = false
 
   min(value: number) {
     this.minValue = value
@@ -48,6 +47,11 @@ class NumberSchema implements Schema<number> {
     return this
   }
 
+  positive() {
+    this.positiveOnly = true
+    return this.min(0)
+  }
+
   optional(): Schema<number | undefined> {
     return new OptionalSchema(this)
   }
@@ -57,6 +61,9 @@ class NumberSchema implements Schema<number> {
     if (typeof value !== 'number' || Number.isNaN(value)) {
       issues.push({ path: [], message: 'Expected number' })
     } else {
+      if (this.positiveOnly && value <= 0) {
+        issues.push({ path: [], message: 'Must be greater than 0' })
+      }
       if (this.minValue != null && value < this.minValue) {
         issues.push({ path: [], message: `Must be greater than or equal to ${this.minValue}` })
       }
@@ -153,5 +160,3 @@ export const z = {
     ) as unknown as ObjectSchema<{ [K in keyof T]: T[K] extends Schema<infer U> ? U : never }>
   },
 }
-
-export type ZodInstance = typeof z

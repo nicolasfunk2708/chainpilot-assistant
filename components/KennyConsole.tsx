@@ -96,8 +96,9 @@ export default function KennyConsole() {
     reply('Starte Servicelevel-Simulation…');
     try {
       const filters = getActiveSimulationFilters()
+      const baseServicePct = readJSON<number>('cp.eoq.serviceLevelPct', 95)
       const payload: Record<string, any> = {
-        serviceLevel: forcedServiceLevel ?? ((readJSON<number>('cp.eoq.serviceLevelPct') ?? 95) / 100),
+        serviceLevel: forcedServiceLevel ?? (baseServicePct / 100),
       }
       if (filters) payload.filters = filters
       const res = await fetch('/api/simulation', {
