@@ -60,8 +60,9 @@ export default function WhatIfPage() {
   const [compareMode, setCompareMode] = useState(false)
   const [scenarioLevel, setScenarioLevel] = useState(clampServiceLevel(DEFAULT_SERVICE_LEVEL - DEFAULT_SCENARIO_OFFSET))
   const inputsRef = useRef<InventorySimulationInput | null>(null)
-  const initialServiceLevelRef = useRef<number | null>(null)
+  const initialFetchRef = useRef(false)
   const { suppliers, skus } = useSimulationOptions()
+  const [noDataHint, setNoDataHint] = useState<string | null>(null)
 
   const activeFilters = useMemo(() => {
     if (allSkus) return undefined
@@ -96,48 +97,11 @@ export default function WhatIfPage() {
       if (Number.isFinite(parsed)) {
         const normalized = parsed > 1 ? parsed / 100 : parsed
         const level = clampServiceLevel(normalized)
-        initialServiceLevelRef.current = level
         setForm((prev) => ({ ...prev, serviceLevel: level }))
       }
     }
     setQueryInitialised(true)
   }, [])
-
-  const fetchBaseline = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const params = new URLSearchParams()
-      if (!allSkus) {
-        if (selectedSuppliers.length) params.set('sup', selectedSuppliers.join(','))
-        if (selectedSkus.length) params.set('sku', selectedSkus.join(','))
-      }
-      const level = initialServiceLevelRef.current ?? form.serviceLevel ?? DEFAULT_SERVICE_LEVEL
-      params.set('sl', clampServiceLevel(level).toFixed(4))
-      const url = `/api/simulation?${params.toString()}`
-      const res = await fetch(url, { method: 'GET' })
-      const json = await res.json()
-      if (!json.ok) throw new Error(json.error || 'Simulation failed')
-      const baseInput = json.inputs as InventorySimulationInput
-      inputsRef.current = baseInput
-      setBaseline(json.baseline as SimulationResult)
-      setScenario(json.scenario ?? null)
-      setMeta(json.meta as SimulationMeta)
-      setForm({
-        serviceLevel: baseInput.serviceLevel,
-        demand: baseInput.demandMeanPerDay,
-        leadTime: baseInput.leadTimeDays,
-        holdingCost: baseInput.unitCost,
-        stock: baseInput.availableStock,
-      })
-      setScenarioLevel((prev) => clampServiceLevel(baseInput.serviceLevel - DEFAULT_SCENARIO_OFFSET || prev))
-      setHistory((prev) => [{ ts: Date.now(), form: { ...INITIAL_FORM, serviceLevel: baseInput.serviceLevel }, result: json.baseline }, ...prev].slice(0, 10))
-    } catch (err: any) {
-      setError(err?.message || 'Simulation failed')
-    } finally {
-      setLoading(false)
-    }
-  }, [allSkus, selectedSuppliers, selectedSkus, form.serviceLevel])
 
   const runSimulation = useCallback(async (nextForm?: SimulationForm, nextFilters?: { supplierIds?: string[]; skuIds?: string[] } | null, scenarioLevelOverride?: number | null) => {
     const targetForm = nextForm ?? form
@@ -168,7 +132,19 @@ export default function WhatIfPage() {
         body: JSON.stringify(payload),
       })
       const json = await res.json()
-      if (!json.ok) throw new Error(json.error || 'Simulation failed')
+      if (!res.ok || json.ok === false) {
+        if (json.error === 'NO_DATA') {
+          setNoDataHint(json.hint || 'Keine Daten gefunden. Bitte lade einen Datensatz oder aktiviere Forecasts.')
+          setBaseline(null)
+          setScenario(null)
+          setMeta(null)
+          setHistory([])
+          setError(null)
+          return
+        }
+        throw new Error(json.error || 'Simulation failed')
+      }
+      setNoDataHint(null)
       const baseInput = json.inputs as InventorySimulationInput
       inputsRef.current = baseInput
       setBaseline(json.baseline as SimulationResult)
@@ -181,9 +157,17 @@ export default function WhatIfPage() {
         holdingCost: baseInput.unitCost,
         stock: baseInput.availableStock,
       })
-      setHistory((prev) => [{ ts: Date.now(), form: targetForm, result: json.baseline }, ...prev].slice(0, 10))
+      const historyEntry: SimulationForm = {
+        serviceLevel: baseInput.serviceLevel,
+        demand: baseInput.demandMeanPerDay,
+        leadTime: baseInput.leadTimeDays,
+        holdingCost: baseInput.unitCost,
+        stock: baseInput.availableStock,
+      }
+      setHistory((prev) => [{ ts: Date.now(), form: historyEntry, result: json.baseline }, ...prev].slice(0, 10))
     } catch (err: any) {
       setError(err?.message || 'Simulation failed')
+      if (err?.message !== 'NO_DATA') setNoDataHint(null)
     } finally {
       setLoading(false)
     }
@@ -209,10 +193,11 @@ export default function WhatIfPage() {
     parseQuery()
   }, [parseQuery])
 
-  useEffect(() => {
-    if (!queryInitialised) return
-    fetchBaseline()
-  }, [queryInitialised, fetchBaseline])
+useEffect(() => {
+  if (!queryInitialised || initialFetchRef.current) return
+  initialFetchRef.current = true
+  runSimulation(undefined, undefined, null)
+}, [queryInitialised, runSimulation])
 
   useEffect(() => {
     const listener = (e: Event) => {
@@ -220,8 +205,8 @@ export default function WhatIfPage() {
       handlePrompt(detail)
     }
     window.addEventListener('cp:whatif:prompt', listener as EventListener)
-    return () => window.removeEventListener('cp:whatif:prompt', listener as EventListener)
-  }, [handlePrompt])
+  return () => window.removeEventListener('cp:whatif:prompt', listener as EventListener)
+}, [handlePrompt])
 
   const analysisSeries = useMemo(() => {
     const baseInput = inputsRef.current
@@ -278,6 +263,37 @@ export default function WhatIfPage() {
     }
   }, [baseline, scenario])
 
+  if (noDataHint) {
+    return (
+      <div className="px-6 pb-20 pt-6 md:px-10">
+        <div className="mb-6 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div>
+            <h1 className="text-3xl font-semibold tracking-tight text-white">What-if Simulation Studio</h1>
+            <p className="text-sm text-white/60">Simuliere realistische Service-Level-Szenarien, Backorders und Kapitalbindung auf Basis deiner Forecast- und Inventardaten.</p>
+          </div>
+          <Link
+            href="/forecast"
+            className="inline-flex items-center rounded-full bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] px-4 py-2 text-sm font-semibold text-white shadow-[0_10px_30px_-10px_rgba(130,77,255,0.6)]"
+          >
+            Zur Forecast-Ansicht
+          </Link>
+        </div>
+        <div className="rounded-3xl border border-white/10 bg-white/5 p-8 text-center text-white/80 shadow-[0_0_40px_rgba(130,77,255,0.12)]">
+          <h2 className="text-xl font-semibold text-white mb-3">Keine Daten gefunden</h2>
+          <p className="text-sm mb-6">{noDataHint}</p>
+          <div className="flex flex-col gap-3 sm:flex-row sm:justify-center">
+            <Link href="/upload" className="inline-flex items-center justify-center rounded-xl bg-white/10 px-4 py-2 text-sm text-white shadow-[0_10px_30px_-10px_rgba(130,77,255,0.4)] hover:bg-white/15">
+              Zum Datei-Upload
+            </Link>
+            <Link href="/forecast" className="inline-flex items-center justify-center rounded-xl bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] px-4 py-2 text-sm text-white shadow-[0_10px_30px_-10px_rgba(130,77,255,0.6)]">
+              Zur Forecast-Ansicht
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="px-6 pb-20 pt-6 md:px-10">
       <div className="mb-6 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -310,10 +326,11 @@ export default function WhatIfPage() {
                 setAllSkus(true)
                 setSelectedSuppliers([])
                 setSelectedSkus([])
-                const resetLevel = DEFAULT_SERVICE_LEVEL
-                setForm((prev) => ({ ...prev, serviceLevel: resetLevel }))
-                initialServiceLevelRef.current = resetLevel
-                runSimulation({ ...form, serviceLevel: resetLevel }, undefined, compareMode ? scenarioLevel : null)
+                setCompareMode(false)
+                setScenario(null)
+                const resetForm: SimulationForm = { ...INITIAL_FORM }
+                setForm(resetForm)
+                runSimulation(resetForm, undefined, null)
               }}
             >
               Reset

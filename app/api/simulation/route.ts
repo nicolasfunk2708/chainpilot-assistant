@@ -123,7 +123,15 @@ export async function POST(req: NextRequest) {
 
     const body = parsed.data
     const filters = body.filters as Filter | undefined
-    const agg = getInventoryAggregate(filters)
+    let agg: ReturnType<typeof getInventoryAggregate>
+    try {
+      agg = getInventoryAggregate(filters)
+    } catch (error: any) {
+      if (error instanceof Error && error.message === 'NO_DATA') {
+        return NextResponse.json({ ok: false, error: 'NO_DATA', hint: 'Upload dataset or enable forecast.' }, { status: 400 })
+      }
+      throw error
+    }
 
     const base: SimulationInput = buildSimulationInput(agg, body.serviceLevel ?? DEFAULT_SERVICE_LEVEL)
     const overrides = (body.overrides ?? {}) as Partial<SimulationInput>
@@ -176,12 +184,20 @@ export async function GET(req: NextRequest) {
 
     const slRaw = search.get('sl') ?? search.get('serviceLevel')
     const normalizedLevel = slRaw != null ? normalizeServiceLevel(slRaw) : undefined
-  const levelResult = z.number().min(0.5).max(0.999).safeParse(normalizedLevel ?? DEFAULT_SERVICE_LEVEL)
-  if (!levelResult.success) {
-    return NextResponse.json({ ok: false, error: 'Invalid serviceLevel', details: levelResult.error.issues }, { status: 400 })
-  }
+    const levelResult = z.number().min(0.5).max(0.999).safeParse(normalizedLevel ?? DEFAULT_SERVICE_LEVEL)
+    if (!levelResult.success) {
+      return NextResponse.json({ ok: false, error: 'Invalid serviceLevel', details: levelResult.error.issues }, { status: 400 })
+    }
 
-    const agg = getInventoryAggregate(filters)
+    let agg: ReturnType<typeof getInventoryAggregate>
+    try {
+      agg = getInventoryAggregate(filters)
+    } catch (error: any) {
+      if (error instanceof Error && error.message === 'NO_DATA') {
+        return NextResponse.json({ ok: false, error: 'NO_DATA', hint: 'Upload dataset or enable forecast.' }, { status: 400 })
+      }
+      throw error
+    }
     const baseInput = buildSimulationInput(agg, levelResult.data)
     const baseline = simulateInventory(baseInput)
     const meta = buildMeta(baseline, agg, filters)
