@@ -1,0 +1,31 @@
+{"input":"simulate 92% for supplier S02","expected_intent":"simulate","expected_serviceLevel":0.92,"notes":"Service-level simulation in English"}
+{"input":"Bitte analysiere den Bestand und erwähne Feiertage","expected_intent":"analyze","notes":"General analysis"}
+{"input":"Forecast aktualisieren für Lieferant SP02","expected_intent":"forecast_all","expected_supplierIds":["SP02"],"notes":"Forecast refresh with supplier"}
+{"input":"Optimiere meine Kapitalbindung","expected_intent":"optimize_capital","notes":"Capital optimization"}
+{"input":"Generiere Orders für die nächsten 14 Tage","expected_intent":"generate_orders","expected_horizonDays":14,"notes":"Order generation horizon"}
+{"input":"Exportiere die Bestellungen als CSV","expected_intent":"export_orders","notes":"Export"}
+{"input":"Erkläre mir den Sicherheitsbestand bei 95% Servicelevel","expected_intent":"answer_general","notes":"Knowledge question"}
+{"input":"Setze Safety Stock auf Coverage 21 Tage","expected_intent":"recommend_policy","expected_coverageDays":21,"notes":"Policy preference"}
+{"input":"Simuliere +15% Nachfrage zum Black Friday","expected_intent":"simulate","expected_worldKinds":["promo"],"notes":"Promo adjustment"}
+{"input":"What is the lead time impact of the port congestion?","expected_intent":"answer_general","expected_worldKinds":["port"],"notes":"Knowledge about world factor"}
+{"input":"Zeig mir Forecast KPIs für SKU A100","expected_intent":"forecast_all","expected_skuIds":["A100"],"notes":"SKU-specific forecast"}
+{"input":"Bitte Servicelevel auf 93% erhöhen und Bestellpolitik anpassen","expected_intent":"recommend_policy","expected_serviceLevel":0.93,"notes":"Policy with service level"}
+{"input":"Run simulation for SKU-001 and supplier SP02 at 90%","expected_intent":"simulate","expected_skuIds":["SKU-001"],"expected_supplierIds":["SP02"],"expected_serviceLevel":0.9,"notes":"Simulation with filters"}
+{"input":"Ich möchte wissen, wo wir Kapital freisetzen können ohne Fillrate zu verlieren","expected_intent":"optimize_capital","notes":"Optimization in German"}
+{"input":"Plan orders for supplier S07 considering strike","expected_intent":"generate_orders","expected_supplierIds":["S07"],"expected_worldKinds":["strike"],"notes":"Order gen with strike signal"}
+{"input":"Explain reorder point for SKU Z99","expected_intent":"answer_general","expected_skuIds":["Z99"],"notes":"General explanation"}
+{"input":"Forecast all Serien und gib mir die Top Modelle","expected_intent":"forecast_all","notes":"Forecast top models"}
+{"input":"Simuliere 88% Servicelevel für die nächsten 60 Tage","expected_intent":"simulate","expected_serviceLevel":0.88,"expected_horizonDays":60,"notes":"Simulation horizon"}
+{"input":"Export orders now","expected_intent":"export_orders","notes":"Quick export"}
+{"input":"Welche Policy empfiehlst du bei langen Lieferzeiten?","expected_intent":"recommend_policy","expected_worldKinds":["port"],"notes":"Policy with lead time hint"}
+{"input":"Analyse Inventory und nenne mir Risikoquellen","expected_intent":"analyze","notes":"Analysis with risk"}
+{"input":"Generate purchase orders for the next two weeks with 95% service","expected_intent":"generate_orders","expected_horizonDays":14,"expected_serviceLevel":0.95,"notes":"Orders with service level"}
+{"input":"Simulate scenario with +5 days lead time because of strike","expected_intent":"simulate","expected_worldKinds":["strike"],"expected_leadTimeBumpDays":5,"notes":"Lead time bump"}
+{"input":"Welche Promotions wirken sich nächste Woche aus?","expected_intent":"answer_general","expected_worldKinds":["promo"],"notes":"Promo knowledge"}
+{"input":"Forecast refresh for supplier SP10 and SKU K-200","expected_intent":"forecast_all","expected_supplierIds":["SP10"],"expected_skuIds":["K-200"],"notes":"Forecast filters"}
+{"input":"Empfiehl mir eine Policy basierend auf Coverage 28 Tage","expected_intent":"recommend_policy","expected_coverageDays":28,"notes":"Coverage preference"}
+{"input":"Simuliere capital impact bei 94%","expected_intent":"optimize_capital","expected_serviceLevel":0.94,"notes":"Optimization with service level"}
+{"input":"Exportiere bitte alle Orders","expected_intent":"export_orders","notes":"Export in German"}
+{"input":"What is EOQ and how does it work?","expected_intent":"answer_general","notes":"Knowledge EOQ"}
+{"input":"Berechne Bestellungen für SKU L44 in den nächsten 10 Tagen","expected_intent":"generate_orders","expected_skuIds":["L44"],"expected_horizonDays":10,"notes":"Orders for SKU"}
+{"input":"Simuliere Servicelevel 97% für Supplier S01","expected_intent":"simulate","expected_serviceLevel":0.97,"expected_supplierIds":["S01"],"notes":"Simulation high SL"}

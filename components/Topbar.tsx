@@ -28,14 +28,14 @@ export default function Topbar() {
     <div className="h-[100px] w-full relative flex items-center">
       {/* Rechte, fixe Button-Gruppe */}
       <div className="absolute right-6 top-1/2 -translate-y-1/2 flex items-center gap-3">
-        {/* Sign Up (lila, harmonisiert) */}
-        <Link href="#" aria-label="Sign Up" className={`${btnBase} ${btnPurple}`}>
-          Sign Up
+        {/* Upload Data */}
+        <Link href="/upload" aria-label="Upload Data" className={`${btnBase} ${btnPurple}`}>
+          Upload Data
         </Link>
 
-        {/* Login (lila, harmonisiert) */}
-        <Link href="#" aria-label="Login" className={`${btnBase} ${btnPurple}`}>
-          Login
+        {/* Connect ERP */}
+        <Link href="/connect" aria-label="Connect ERP or Shopify" className={`${btnBase} ${btnPurple}`}>
+          Connect ERP/Shopify
         </Link>
 
         {/* Reset Dataset (blau) – eigener Component, gleicher Shadow/Ring via Komponente */}
