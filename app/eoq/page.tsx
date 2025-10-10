@@ -18,8 +18,9 @@ import React, { useEffect, useMemo, useState } from 'react' // fix: drop unused 
 import { readSharedParams, writeSharedParams, subscribeSharedParams } from '@/lib/sharedParams'
 import {
   ResponsiveContainer,
-  LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip, Legend, ReferenceLine,
+  LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip, Legend, ReferenceLine, Scatter,
 } from 'recharts'
+import type { SimulationResult as EngineSimulationResult, SimulationParams } from '@/lib/inventory/core'
 
 
 
@@ -426,7 +427,6 @@ useEffect(() => {
 }, [serviceLevelPct, supplierFilter, abcFilter, sharedHydrated])
 
   // ------- Global-Chart Controls -------
-  const [globalMode, setGlobalMode] = useState<'units' | 'eur' | 'coverage'>('units')
   const [globalHorizon, setGlobalHorizon] = useState<number>(90)
 
   // ---- Setup-Parameter + Start-Flag
@@ -508,9 +508,13 @@ useEffect(() => {
   }, [])
 
 
-  const storageRate = Math.max(0, (storageCostPct || 0) / 100)
-  
-  // ---- Mindest-Coverage-Policy (je ABC)
+const storageRate = Math.max(0, (storageCostPct || 0) / 100)
+
+const [globalSimResult, setGlobalSimResult] = useState<SimulationApiResult | null>(null)
+const [globalSimLoading, setGlobalSimLoading] = useState(false)
+const [globalSimError, setGlobalSimError] = useState<string | null>(null)
+
+// ---- Mindest-Coverage-Policy (je ABC)
   type MinCovMode = 'coverage' | 'ltfactor'
   const [minCovMode, setMinCovMode] = useState<MinCovMode>(() => (readJSON<MinCovMode>('cp.eoq.minCov.mode') || 'coverage'))
   const [minCovA, setMinCovA] = useState<number>(() => Number(readJSON<number>('cp.eoq.minCov.A') ?? 0))
@@ -530,10 +534,10 @@ useEffect(() => {
   }
 
   // ---- Tabelle kalkulieren
-  type RowOut = {
-    sku: string
-    supplier?: string
-    abc?: 'A'|'B'|'C'
+type RowOut = {
+  sku: string
+  supplier?: string
+  abc?: 'A'|'B'|'C'
     onHand: number
     muPerDay: number
     sigmaPerDay: number
@@ -550,7 +554,7 @@ useEffect(() => {
     lastDate?: string
   }
 
-  const rows: RowOut[] = useMemo(() => {
+const rows: RowOut[] = useMemo(() => {
     if (!abcRows.length || !simStarted) return []
     const z = zFor((serviceLevelPct/100))
     const K = Math.max(0, Number(orderCost) || 0)
@@ -624,75 +628,63 @@ useEffect(() => {
 
   useEffect(() => { if (rows.length) writeJSON('cp.eoq.results', rows) }, [rows])
 
-  // ------- Global aggregated simulation (nutzt gleiche Safety-Logik) -------
-  const globalSim = useMemo(() => {
-    if (!hydrated || rows.length === 0) return { axis: [] as string[], data: [] as any[] }
-
-    let minDate: string | null = null
-    for (const r of rows) {
-      const m = dailyBySku.get(r.sku)
-      if (!m) continue
-      const first = Array.from(m.keys()).sort()[0]
-      if (first && (!minDate || first < minDate)) minDate = first
+  useEffect(() => {
+    if (!hydrated || rows.length === 0) {
+      setGlobalSimResult(null)
+      return
     }
-    const start = minDate || new Date().toISOString().slice(0, 10)
+    setGlobalSimLoading(true)
+    setGlobalSimError(null)
+    const controller = new AbortController()
 
-    const H = Math.max(1, Math.min(120, globalHorizon))
-    const axis: string[] = []
-    let cur = start
-    for (let i = 0; i < H; i++) { axis.push(cur); cur = addDays(cur, 1) }
-
-    const z = zFor(serviceLevelPct / 100)
-    const totalUnits = Array(H).fill(0) as number[]
-    const totalEUR   = Array(H).fill(0) as number[]
-    const totalDem   = Array(H).fill(0) as number[]
-
-    for (const r of rows) {
-      let onHand = r.onHand
-      const lt = Math.max(1, r.leadTimeDays)
-      const eoqQ = Math.max(0, r.eoqRounded || 0)
-      const unitCost = Number(r.unitCost) || 0
-      const mu = Math.max(0, r.muPerDay || 0)
-      const sigma = Math.max(0, r.sigmaPerDay || 0)
-
-      const safetyOverride = overrideSafety(r.abc, mu, lt)
-      const safety = safetyOverride != null ? safetyOverride : (z * sigma * Math.sqrt(lt))
-      const rop = mu * lt + safety
-
-      const daily = dailyBySku.get(r.sku) || new Map<string, number>()
-      const arrivals: Record<number, number> = {}
-
-      for (let t = 0; t < H; t++) {
-        if (arrivals[t]) onHand += arrivals[t]
-        const day = axis[t]
-        const dem = (daily.get(day) ?? mu)
-
-        const shipped = Math.min(onHand, dem)
-        onHand -= shipped
-
-        let onOrder = 0
-        for (const [k, v] of Object.entries(arrivals)) if (Number(k) > t) onOrder += v
-
-        if (onHand + onOrder <= rop && eoqQ > 0) {
-          const eta = t + lt
-          if (eta < H) arrivals[eta] = (arrivals[eta] || 0) + eoqQ
-        }
-
-        totalUnits[t] += Math.max(0, onHand)
-        totalEUR[t]   += Math.max(0, onHand) * unitCost
-        totalDem[t]   += Math.max(0, dem)
+    const payload: Record<string, any> = {
+      policy: 'EOQ_ROP',
+      serviceLevel: serviceLevelPct / 100,
+      orderCost,
+      holdingCostRate: storageRate,
+      horizonDays: globalHorizon,
+    }
+    const supplierIds = supplierFilter ? [supplierFilter] : undefined
+    const skuIds = rows.map((r) => r.sku)
+    if ((supplierIds && supplierIds.length) || skuIds.length) {
+      payload.filters = {
+        supplierIds,
+        skuIds: skuIds.length ? Array.from(new Set(skuIds)) : undefined,
       }
     }
 
-    const data = axis.map((date, i) => ({
-      date,
-      units: totalUnits[i],
-      eur: totalEUR[i],
-      cov: totalDem[i] > 0 ? totalUnits[i] / totalDem[i] : null,
-    }))
+    fetch('/api/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const json = await res.json().catch(() => null)
+        if (!res.ok) throw new Error(json?.hint || json?.error || 'Simulation failed')
+        setGlobalSimResult(json as SimulationApiResult)
+      })
+      .catch((error: any) => {
+        if (error.name === 'AbortError') return
+        setGlobalSimError(error?.message || 'Simulation failed')
+        setGlobalSimResult(null)
+      })
+      .finally(() => {
+        setGlobalSimLoading(false)
+      })
 
-    return { axis, data }
-  }, [hydrated, rows, dailyBySku, serviceLevelPct, globalHorizon, minCovMode, minCovA, minCovB, minCovC, overrideSafety]) // fix: include overrideSafety dependency
+    return () => controller.abort()
+  }, [hydrated, rows, supplierFilter, serviceLevelPct, orderCost, storageRate, globalHorizon])
+
+  const globalTimeline = useMemo(() => {
+    if (!globalSimResult) return [] as Array<{ label: string; baselineOnHand: number; baselineOrder?: number; baselineStockout?: number }>
+    return globalSimResult.series.map((pt) => ({
+      label: pt.date || `Tag ${pt.day + 1}`,
+      baselineOnHand: pt.onHandEnd,
+      baselineOrder: pt.orderQty > 0 ? pt.onHandEnd : undefined,
+      baselineStockout: pt.stockoutUnits > 0 ? 0 : undefined,
+    }))
+  }, [globalSimResult])
 
   // SKU Modal
   const [skuModal, setSkuModal] = useState<{ open: boolean; sku: string | null }>({ open: false, sku: null })
@@ -935,62 +927,48 @@ useEffect(() => {
                   key={p}
                   type="button"
                   onClick={() => setGlobalHorizon(p)}
-                  className={
-                    'px-3 py-1.5 rounded-xl text-sm font-medium transition ' +
-                    (globalHorizon === p
-                      ? 'bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] text-white shadow-[0_8px_24px_-10px_rgba(130,77,255,0.8)]'
-                      : 'bg-white/10 text-white/70 hover:bg-white/15')
-                  }
+                  className={'px-3 py-1.5 rounded-xl text-sm font-medium transition ' + (globalHorizon === p
+                    ? 'bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] text-white shadow-[0_8px_24px_-10px_rgba(130,77,255,0.8)]'
+                    : 'bg-white/10 text-white/70 hover:bg-white/15')}
                 >
                   {p} Tage
                 </button>
               ))}
-
-              <select
-                value={globalMode}
-                onChange={(e) => setGlobalMode(e.target.value as any)}
-                className="rounded-xl bg-white/10 text-white px-3 py-1.5 text-sm ring-1 ring-white/15 focus:outline-none focus:ring-2 focus:ring-[#824DFF]"
-              >
-                <option value="units" className="bg-[#0b0b10] text-white">Bestand (Units)</option>
-                <option value="eur"   className="bg-[#0b0b10] text-white">Bestand (EUR)</option>
-                <option value="coverage" className="bg-[#0b0b10] text-white">Coverage (Tage)</option>
-              </select>
             </div>
           </div>
 
           <div className="h-[340px] w-full">
-            <ResponsiveContainer>
-              <LineChart data={globalSim.data} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
-                <XAxis dataKey="date" tick={{ fill: 'rgba(255,255,255,0.7)', fontSize: 12 }} minTickGap={24} />
-                <YAxis
-                  tick={{ fill: 'rgba(255,255,255,0.7)', fontSize: 12 }}
-                  allowDecimals
-                  domain={globalMode === 'coverage' ? [0, 'auto'] : [0, 'auto']}
-                />
-                <Tooltip
-                  contentStyle={{ background: 'rgba(15,15,20,0.95)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, color: 'white' }}
-                  labelFormatter={(v) => `Datum: ${fmtDateDE(String(v))}`}
-                  formatter={(val: any) => {
-                    const n = Number(val)
-                    if (globalMode === 'eur') return [fmtEuro(n), 'Bestand (EUR)']
-                    if (globalMode === 'coverage') return [
-                      Number.isFinite(n) ? `${n.toLocaleString('de-DE',{maximumFractionDigits:1,minimumFractionDigits:1})} Tage` : '–',
-                      'Coverage (Tage)'
-                    ]
-                    return [fmt(n), 'Bestand (Units)']
-                  }}
-                />
-                <Legend />
-                {globalMode === 'units'    && <Line type="monotone" dataKey="units" name="Bestand (Units)" dot={false} strokeWidth={2} />}
-                {globalMode === 'eur'      && <Line type="monotone" dataKey="eur"   name="Bestand (EUR)"   dot={false} strokeWidth={2} />}
-                {globalMode === 'coverage' && <Line type="monotone" dataKey="cov"   name="Coverage (Tage)" dot={false} strokeWidth={2} />}
-              </LineChart>
-            </ResponsiveContainer>
+            {globalSimLoading ? (
+              <div className="flex h-full items-center justify-center text-white/60 text-sm">Simulation läuft…</div>
+            ) : (
+              <ResponsiveContainer>
+                <LineChart data={globalTimeline} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
+                  <XAxis dataKey="label" tick={{ fill: 'rgba(255,255,255,0.7)', fontSize: 12 }} minTickGap={24} />
+                  <YAxis tick={{ fill: 'rgba(255,255,255,0.7)', fontSize: 12 }} />
+                  <Tooltip
+                    contentStyle={{ background: 'rgba(15,15,20,0.95)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, color: 'white' }}
+                    formatter={(value: any, name: any) => [`${Number(value).toFixed(1)} Stk`, name]}
+                  />
+                  <Legend />
+                  <Line type="monotone" dataKey="baselineOnHand" name="On-Hand" stroke="#8B5CF6" strokeWidth={2} dot={false} />
+                  <Scatter name="Orders" dataKey="baselineOrder" fill="#FACC15" shape="triangle" />
+                  <Scatter name="Stockouts" dataKey="baselineStockout" fill="#F43F5E" shape="circle" />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
           </div>
 
-          {globalSim.data.length === 0 && (
-            <div className="text-sm text-white/60 mt-3">Keine Daten für die aktuelle Filterung.</div>
+          {globalSimError && !globalSimLoading && (
+            <div className="text-sm text-white/60 mt-3">{globalSimError}</div>
+          )}
+          {globalSimResult && (
+            <div className="mt-4 flex flex-wrap gap-3 text-xs text-white/70">
+              <span className="rounded-full bg-white/10 px-3 py-1">Fill Rate {(globalSimResult.kpis.fillRate * 100).toFixed(1)} %</span>
+              <span className="rounded-full bg-white/10 px-3 py-1">Safety Stock {globalSimResult.kpis.safetyStock.toFixed(1)}</span>
+              <span className="rounded-full bg-white/10 px-3 py-1">Backorders {globalSimResult.kpis.expectedBackorders.toFixed(1)}</span>
+              <span className="rounded-full bg-white/10 px-3 py-1">ROP {globalSimResult.meta.reorderPointUsed.toFixed(1)}</span>
+            </div>
           )}
         </div>
       )}
@@ -1076,6 +1054,8 @@ useEffect(() => {
     </div>
   )
 }
+
+type SimulationApiResult = EngineSimulationResult & { params: SimulationParams; source?: { skuId?: string; supplierId?: string; aggregate?: boolean } }
 
 // ---------------- Small UI bits ----------------
 function Th({ children, align }: { children: React.ReactNode; align?: 'left'|'right'|'center' }) {

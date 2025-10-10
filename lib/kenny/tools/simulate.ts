@@ -8,19 +8,21 @@ import { buildWhatIfUrl, getActiveSimulationFilters } from "@/lib/utils/filters"
 
 async function fetchSimulation(params: Record<string, any>, filters?: Record<string, any> | null) {
   const payload: Record<string, any> = {
+    policy: params.policy ?? 'EOQ_ROP',
     serviceLevel: params.service_level ?? params.serviceLevel ?? 0.95,
   }
   if (filters) payload.filters = filters
-  const res = await fetch('/api/simulation', {
+  const res = await fetch('/api/simulate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
+  const json = await res.json().catch(() => null)
   if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(text || 'Simulation request failed')
+    const text = json?.hint || json?.error || 'Simulation request failed'
+    throw new Error(text)
   }
-  return res.json()
+  return json
 }
 
 export const simulateTool = {
@@ -32,9 +34,8 @@ export const simulateTool = {
       const json = await fetchSimulation(params, filters || undefined)
       window.dispatchEvent(new CustomEvent('cp:simulation:result', { detail: json }))
       window.dispatchEvent(new CustomEvent('cp:whatif:prompt', { detail: { result: json, params } }))
-      const baseline = json?.baseline ?? json?.kpis ?? json?.result ?? {}
-      const fillRate = Number(baseline.fillRate ?? 0)
-      const fillPct = fillRate > 1 ? fillRate : fillRate * 100
+      const kpis = json?.kpis ?? {}
+      const fillPct = Number(kpis.fillRate ?? 0) * 100
       const metaFiltersRaw = json?.meta?.filtersUsed
       const metaFilters = metaFiltersRaw && !(metaFiltersRaw as any).all
         ? {
@@ -45,9 +46,9 @@ export const simulateTool = {
       const activeFilters = filters ?? metaFilters
       const summary = [
         `Fill Rate ${fillPct.toFixed(1)} %`,
-        `Safety Stock ${Number(baseline.safetyStock ?? 0).toFixed(1)}`,
-        `Backorders ${Number(baseline.expectedBackorders ?? 0).toFixed(1)}`,
-        `ROP ${Number(baseline.reorderPoint ?? 0).toFixed(1)}`,
+        `Safety Stock ${Number(kpis.safetyStock ?? 0).toFixed(1)}`,
+        `Backorders ${Number(kpis.expectedBackorders ?? 0).toFixed(1)}`,
+        `ROP ${Number(json.meta?.reorderPointUsed ?? 0).toFixed(1)}`,
       ].join(' · ')
       const filterInfo = (() => {
         if (!activeFilters) return ''
@@ -56,16 +57,16 @@ export const simulateTool = {
         if (activeFilters.skuIds?.length) bits.push(`SKU=${activeFilters.skuIds.join(',')}`)
         return bits.length ? ` · Filter: ${bits.join(' · ')}` : ''
       })()
-      const inputLevel = json?.inputs?.serviceLevel ?? params.service_level ?? params.serviceLevel ?? 0.95
+      const inputLevel = json?.params?.serviceLevel ?? params.service_level ?? params.serviceLevel ?? 0.95
       const url = buildWhatIfUrl(activeFilters ?? undefined, { serviceLevel: inputLevel })
       return {
         ok: true,
         message: `${summary}${filterInfo} · Open in What-If Studio: ${url}`,
         data: json,
         metrics: {
-          fillRate: fillRate,
-          safetyStock: Number(baseline.safetyStock ?? 0),
-          backorders: Number(baseline.expectedBackorders ?? 0),
+          fillRate: Number(kpis.fillRate ?? 0),
+          safetyStock: Number(kpis.safetyStock ?? 0),
+          backorders: Number(kpis.expectedBackorders ?? 0),
         },
         downloads: [{ label: 'Open in What-If Studio', href: url }],
       } as KennyResult

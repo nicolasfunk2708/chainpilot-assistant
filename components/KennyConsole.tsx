@@ -98,25 +98,27 @@ export default function KennyConsole() {
       const filters = getActiveSimulationFilters()
       const baseServicePct = readJSON<number>('cp.eoq.serviceLevelPct', 95)
       const payload: Record<string, any> = {
-        serviceLevel: forcedServiceLevel ?? (baseServicePct / 100),
+        policy: 'EOQ_ROP',
+        serviceLevel: forcedServiceLevel ?? baseServicePct / 100,
       }
       if (filters) payload.filters = filters
-      const res = await fetch('/api/simulation', {
+      const res = await fetch('/api/simulate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
       const json = await res.json()
-      if (!json.ok) throw new Error(json.error || 'Simulation failed')
-      const baseline = json.baseline ?? json.kpis ?? json.result
-      if (!baseline) throw new Error('Simulation response missing baseline')
-      const fillRate = Number(baseline.fillRate ?? 0)
-      const fillPct = fillRate > 1 ? fillRate : fillRate * 100
+      if (!res.ok) {
+        throw new Error(json?.hint || json?.error || 'Simulation failed')
+      }
+      const kpis = json.kpis || {}
+      const fillRate = Number(kpis.fillRate ?? 0)
+      const fillPct = fillRate * 100
       const summaryParts = [
         `Fill Rate ${fillPct.toFixed(1)} %`,
-        `Backorders ${Number(baseline.expectedBackorders ?? 0).toFixed(1)}`,
-        `Safety Stock ${Number(baseline.safetyStock ?? 0).toFixed(1)}`,
-        `ROP ${Number(baseline.reorderPoint ?? 0).toFixed(1)}`,
+        `Backorders ${Number(kpis.expectedBackorders ?? 0).toFixed(1)}`,
+        `Safety Stock ${Number(kpis.safetyStock ?? 0).toFixed(1)}`,
+        `ROP ${Number(json.meta?.reorderPointUsed ?? 0).toFixed(1)}`,
       ]
       const metaFiltersRaw = json.meta?.filtersUsed
       const metaFilters = metaFiltersRaw && !(metaFiltersRaw as any).all
@@ -133,7 +135,7 @@ export default function KennyConsole() {
         if (activeFilters.skuIds?.length) bits.push(`SKU=${activeFilters.skuIds.join(',')}`)
         return bits.length ? `Filter: ${bits.join(' · ')}` : ''
       })()
-      const inputLevel = json.inputs?.serviceLevel ?? payload.serviceLevel
+      const inputLevel = Number(json.params?.serviceLevel ?? payload.serviceLevel)
       const link = buildWhatIfUrl(activeFilters ?? undefined, { serviceLevel: inputLevel })
       const message = ['Simulation fertig', summaryParts.join(' · '), filterInfo, `Open in What-If Studio: ${link}`]
         .filter(Boolean)

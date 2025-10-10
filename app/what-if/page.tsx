@@ -2,9 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ResponsiveContainer, LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip } from 'recharts'
+import { ResponsiveContainer, LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip, Scatter } from 'recharts'
 import { useSimulationOptions } from '@/lib/data/hooks/useSimulationOptions'
-import { simulateInventory, type SimulationInput as InventorySimulationInput, type SimulationResult as InventorySimulationResult } from '@/lib/simulation/simulation'
+import { simulateInventory as runInventorySimulation, type SimulationParams, type SimulationResult as EngineSimulationResult } from '@/lib/inventory/core'
 
 type SimulationType = 'inventory' | 'service' | 'cost'
 
@@ -16,15 +16,9 @@ type SimulationForm = {
   stock: number
 }
 
-type SimulationResult = InventorySimulationResult
-type SimulationMeta = {
-  skuCount: number
-  supplierCount: number
-  avgLeadTime: number
-  avgMOQ: number
-  forecastHorizon: number
-  valueAtRisk: number
-  filtersUsed: { supplierIds?: string[]; skuIds?: string[] } | { all: true }
+type SimulationResult = EngineSimulationResult & {
+  params: SimulationParams
+  source?: { skuId?: string; supplierId?: string; aggregate?: boolean }
 }
 
 const SERVICE_LEVEL_MIN = 0.7
@@ -50,8 +44,7 @@ export default function WhatIfPage() {
   const [error, setError] = useState<string | null>(null)
   const [baseline, setBaseline] = useState<SimulationResult | null>(null)
   const [scenario, setScenario] = useState<SimulationResult | null>(null)
-  const [meta, setMeta] = useState<SimulationMeta | null>(null)
-  const [history, setHistory] = useState<Array<{ ts: number; form: SimulationForm; result: SimulationResult | null }>>([])
+  const [history, setHistory] = useState<Array<{ ts: number; form: SimulationForm; result: SimulationResult }>>([])
   const [allSkus, setAllSkus] = useState(true)
   const [selectedSuppliers, setSelectedSuppliers] = useState<string[]>([])
   const [selectedSkus, setSelectedSkus] = useState<string[]>([])
@@ -59,7 +52,7 @@ export default function WhatIfPage() {
   const [queryInitialised, setQueryInitialised] = useState(false)
   const [compareMode, setCompareMode] = useState(false)
   const [scenarioLevel, setScenarioLevel] = useState(clampServiceLevel(DEFAULT_SERVICE_LEVEL - DEFAULT_SCENARIO_OFFSET))
-  const inputsRef = useRef<InventorySimulationInput | null>(null)
+  const inputsRef = useRef<SimulationParams | null>(null)
   const initialFetchRef = useRef(false)
   const { suppliers, skus } = useSimulationOptions()
   const [noDataHint, setNoDataHint] = useState<string | null>(null)
@@ -71,15 +64,17 @@ export default function WhatIfPage() {
       skuIds: selectedSkus.length ? selectedSkus : undefined,
     }
   }, [allSkus, selectedSuppliers, selectedSkus])
+  const baselineMeta = baseline?.meta as (SimulationResult['meta'] & { filtersUsed?: { supplierIds?: string[]; skuIds?: string[] } | { all: true } }) | undefined
 
   const filtersLabel = useMemo(() => {
-    if (!meta) return 'All SKUs'
-    if ('all' in meta.filtersUsed) return 'All SKUs'
-    const supplierPart = meta.filtersUsed.supplierIds?.length ? `${meta.filtersUsed.supplierIds.length} Suppliers` : null
-    const skuPart = meta.filtersUsed.skuIds?.length ? `${meta.filtersUsed.skuIds.length} SKUs` : null
+    const filtersUsed = baselineMeta?.filtersUsed
+    if (!filtersUsed) return 'All SKUs'
+    if (!filtersUsed || 'all' in filtersUsed) return 'All SKUs'
+    const supplierPart = filtersUsed.supplierIds?.length ? `${filtersUsed.supplierIds.length} Suppliers` : null
+    const skuPart = filtersUsed.skuIds?.length ? `${filtersUsed.skuIds.length} SKUs` : null
     const parts = [supplierPart, skuPart].filter(Boolean)
     return parts.length ? parts.join(' / ') : 'Filtered Selection'
-  }, [meta])
+  }, [baselineMeta])
 
   const parseQuery = useCallback(() => {
     if (typeof window === 'undefined') return
@@ -103,75 +98,120 @@ export default function WhatIfPage() {
     setQueryInitialised(true)
   }, [])
 
-  const runSimulation = useCallback(async (nextForm?: SimulationForm, nextFilters?: { supplierIds?: string[]; skuIds?: string[] } | null, scenarioLevelOverride?: number | null) => {
-    const targetForm = nextForm ?? form
-    const targetFilters = nextFilters ?? activeFilters
-    setLoading(true)
-    setError(null)
-    try {
-      const overrides: Record<string, number> = {}
-      const currentInputs = inputsRef.current
-      if (currentInputs) {
-        if (!isNearlyEqual(targetForm.demand, currentInputs.demandMeanPerDay)) overrides.demandMeanPerDay = targetForm.demand
-        if (!isNearlyEqual(targetForm.leadTime, currentInputs.leadTimeDays)) overrides.leadTimeDays = targetForm.leadTime
-        if (!isNearlyEqual(targetForm.holdingCost, currentInputs.unitCost)) overrides.unitCost = targetForm.holdingCost
-        if (!isNearlyEqual(targetForm.stock, currentInputs.availableStock)) overrides.availableStock = targetForm.stock
+  const runSimulation = useCallback(
+    async (
+      nextForm?: SimulationForm,
+      nextFilters?: { supplierIds?: string[]; skuIds?: string[] } | null,
+      scenarioLevelOverride?: number | null,
+    ) => {
+      const targetForm = nextForm ?? form
+      const targetFilters = nextFilters ?? activeFilters
+      setLoading(true)
+      setError(null)
+
+      const formatNumber = (value: number) =>
+        Number.isFinite(value)
+          ? value.toLocaleString('de-DE', { maximumFractionDigits: 6 })
+          : String(value)
+
+      const buildPayload = (level: number, baseParams?: SimulationParams | null) => {
+        const payload: Record<string, unknown> = {
+          policy: 'EOQ_ROP',
+          serviceLevel: formatNumber(clampServiceLevel(level)),
+        }
+        if (targetFilters) payload.filters = targetFilters
+
+        const reference = baseParams ?? inputsRef.current
+        if (reference) {
+          const maybeSet = (key: string, nextValue: number, prevValue: number | undefined) => {
+            if (!Number.isFinite(nextValue)) return
+            if (prevValue === undefined || !isNearlyEqual(nextValue, prevValue)) {
+              payload[key] = formatNumber(nextValue)
+            }
+          }
+          maybeSet('demandMeanPerDay', targetForm.demand, reference.demandMeanPerDay)
+          maybeSet('leadTimeDays', targetForm.leadTime, reference.leadTimeDays)
+          maybeSet('unitCost', targetForm.holdingCost, reference.unitCost)
+          maybeSet('initialStock', targetForm.stock, reference.initialStock)
+        }
+        return payload
       }
-      const payload: Record<string, unknown> = {
-        serviceLevel: clampServiceLevel(targetForm.serviceLevel),
+
+      const requestSimulation = async (level: number, baseParams?: SimulationParams | null) => {
+        const payload = buildPayload(level, baseParams)
+        const res = await fetch('/api/simulate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        const json = await res.json().catch(() => null)
+        if (!res.ok) {
+          if (json?.error === 'NO_DATA') {
+            throw Object.assign(new Error('NO_DATA'), { hint: json.hint })
+          }
+          throw new Error(json?.hint || json?.error || 'Simulation failed')
+        }
+        return json as SimulationResult
       }
-      if (targetFilters) payload.filters = targetFilters
-      if (Object.keys(overrides).length) payload.overrides = overrides
-      const compareLevel = scenarioLevelOverride ?? (compareMode ? scenarioLevel : null)
-      if (compareLevel && compareMode) {
-        payload.scenario = { serviceLevel: clampServiceLevel(compareLevel) }
-      }
-      const res = await fetch('/api/simulation', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
-      const json = await res.json()
-      if (!res.ok || json.ok === false) {
-        if (json.error === 'NO_DATA') {
-          setNoDataHint(json.hint || 'Keine Daten gefunden. Bitte lade einen Datensatz oder aktiviere Forecasts.')
+
+      try {
+        const baselineResult = await requestSimulation(targetForm.serviceLevel)
+        inputsRef.current = baselineResult.params
+        setBaseline(baselineResult)
+        setScenario(null)
+        setNoDataHint(null)
+        setForm({
+          serviceLevel: baselineResult.params.serviceLevel,
+          demand: baselineResult.params.demandMeanPerDay,
+          leadTime: baselineResult.params.leadTimeDays,
+          holdingCost: baselineResult.params.unitCost,
+          stock: baselineResult.params.initialStock,
+        })
+        setHistory((prev) => [
+          {
+            ts: Date.now(),
+            form: {
+              serviceLevel: baselineResult.params.serviceLevel,
+              demand: baselineResult.params.demandMeanPerDay,
+              leadTime: baselineResult.params.leadTimeDays,
+              holdingCost: baselineResult.params.unitCost,
+              stock: baselineResult.params.initialStock,
+            },
+            result: baselineResult,
+          },
+          ...prev,
+        ].slice(0, 10))
+
+        const scenarioLevelTarget = scenarioLevelOverride ?? (compareMode ? scenarioLevel : null)
+        if (compareMode && scenarioLevelTarget != null) {
+          try {
+            const scenarioResult = await requestSimulation(scenarioLevelTarget, baselineResult.params)
+            setScenario(scenarioResult)
+          } catch (error: any) {
+            console.warn('[what-if] scenario simulation failed', error)
+            setScenario(null)
+            if (error?.hint) setError(String(error.hint))
+            else setError(error?.message || 'Scenario simulation failed')
+          }
+        } else {
+          setScenario(null)
+        }
+      } catch (err: any) {
+        if (err?.message === 'NO_DATA') {
+          setNoDataHint(err?.hint || 'Keine Daten gefunden. Bitte lade einen Datensatz oder aktiviere Forecasts.')
           setBaseline(null)
           setScenario(null)
-          setMeta(null)
           setHistory([])
           setError(null)
-          return
+        } else {
+          setError(err?.message || 'Simulation failed')
         }
-        throw new Error(json.error || 'Simulation failed')
+      } finally {
+        setLoading(false)
       }
-      setNoDataHint(null)
-      const baseInput = json.inputs as InventorySimulationInput
-      inputsRef.current = baseInput
-      setBaseline(json.baseline as SimulationResult)
-      setScenario(json.scenario ?? null)
-      setMeta(json.meta as SimulationMeta)
-      setForm({
-        serviceLevel: baseInput.serviceLevel,
-        demand: baseInput.demandMeanPerDay,
-        leadTime: baseInput.leadTimeDays,
-        holdingCost: baseInput.unitCost,
-        stock: baseInput.availableStock,
-      })
-      const historyEntry: SimulationForm = {
-        serviceLevel: baseInput.serviceLevel,
-        demand: baseInput.demandMeanPerDay,
-        leadTime: baseInput.leadTimeDays,
-        holdingCost: baseInput.unitCost,
-        stock: baseInput.availableStock,
-      }
-      setHistory((prev) => [{ ts: Date.now(), form: historyEntry, result: json.baseline }, ...prev].slice(0, 10))
-    } catch (err: any) {
-      setError(err?.message || 'Simulation failed')
-      if (err?.message !== 'NO_DATA') setNoDataHint(null)
-    } finally {
-      setLoading(false)
-    }
-  }, [form, activeFilters, compareMode, scenarioLevel])
+    },
+    [form, activeFilters, compareMode, scenarioLevel],
+  )
 
   const handlePrompt = useCallback((payload: any) => {
     const prompt = typeof payload === 'string' ? payload : payload?.prompt ?? ''
@@ -183,9 +223,8 @@ export default function WhatIfPage() {
       runSimulation({ ...form, serviceLevel: nextLevel }, activeFilters, compareMode ? scenarioLevel : null)
       return
     }
-    if (payload?.result) {
-      const res = payload.result.baseline ?? payload.result.result ?? payload.result
-      if (res) setBaseline(res as SimulationResult)
+    if (payload?.result && payload.result.series) {
+      setBaseline(payload.result as SimulationResult)
     }
   }, [form, activeFilters, compareMode, scenarioLevel, runSimulation])
 
@@ -209,25 +248,26 @@ useEffect(() => {
 }, [handlePrompt])
 
   const analysisSeries = useMemo(() => {
-    const baseInput = inputsRef.current
-    if (!baseInput) {
+    const baseParams = inputsRef.current
+    if (!baseParams) {
       return {
         serviceCurve: [] as { label: string; value: number }[],
         cost: [] as { label: string; value: number }[],
         risk: [] as { label: string; value: number }[],
       }
     }
-    const points: Array<{ label: string; fill: number; inventoryValue: number; risk: number }> = []
+    const points: Array<{ label: string; fill: number; capital: number; risk: number }> = []
     for (let p = SERVICE_LEVEL_MIN; p <= SERVICE_LEVEL_MAX + 1e-9; p += 0.01) {
       const level = clampServiceLevel(Number(p.toFixed(2)))
-      const result = simulateInventory({ ...baseInput, serviceLevel: level })
-      const fill = toPercent(result.fillRate)
-      const risk = result.inventoryValue * (1 - result.fillRate)
-      points.push({ label: `${Math.round(level * 100)}%`, fill, inventoryValue: result.inventoryValue, risk })
+      const result = runInventorySimulation({ ...baseParams, serviceLevel: level })
+      const fill = toPercent(result.kpis.fillRate)
+      const capital = result.kpis.capitalTiedAvg
+      const risk = result.kpis.expectedBackorders
+      points.push({ label: `${Math.round(level * 100)}%`, fill, capital, risk })
     }
     return {
       serviceCurve: points.map((pt) => ({ label: pt.label, value: pt.fill })),
-      cost: points.map((pt) => ({ label: pt.label, value: pt.inventoryValue })),
+      cost: points.map((pt) => ({ label: pt.label, value: pt.capital })),
       risk: points.map((pt) => ({ label: pt.label, value: pt.risk })),
     }
   }, [baseline])
@@ -238,30 +278,59 @@ useEffect(() => {
     return analysisSeries.risk
   }, [analysisSeries, chartMode])
 
+  const timelineData = useMemo(() => {
+    if (!baseline) return [] as Array<{ label: string; baselineOnHand: number; scenarioOnHand?: number; baselineOrder?: number; scenarioOrder?: number; baselineStockout?: number; scenarioStockout?: number }>
+    const map = new Map<string, { label: string; baselineOnHand: number; scenarioOnHand?: number; baselineOrder?: number; scenarioOrder?: number; baselineStockout?: number; scenarioStockout?: number }>()
+
+    baseline.series.forEach((pt) => {
+      const label = pt.date || `Tag ${pt.day + 1}`
+      map.set(label, {
+        label,
+        baselineOnHand: pt.onHandEnd,
+        baselineOrder: pt.orderQty > 0 ? pt.onHandEnd : undefined,
+        baselineStockout: pt.stockoutUnits > 0 ? 0 : undefined,
+      })
+    })
+
+    if (scenario) {
+      scenario.series.forEach((pt) => {
+        const label = pt.date || `Tag ${pt.day + 1}`
+        const entry = map.get(label) ?? { label, baselineOnHand: 0 }
+        entry.scenarioOnHand = pt.onHandEnd
+        if (pt.orderQty > 0) entry.scenarioOrder = pt.onHandEnd
+        if (pt.stockoutUnits > 0) entry.scenarioStockout = 0
+        map.set(label, entry)
+      })
+    }
+
+    return Array.from(map.values())
+  }, [baseline, scenario])
+
   const insightText = useMemo(() => {
     if (!baseline || !scenario || !inputsRef.current) {
       return 'Adjust the compare slider to evaluate service-level trade-offs.'
     }
     const baseLevel = inputsRef.current.serviceLevel
-    const scenarioLevelUsed = clampServiceLevel(compareMode ? scenarioLevel : scenario.moqApplied ? inputsRef.current.serviceLevel : inputsRef.current.serviceLevel)
-    const safetyDelta = percentageDelta(scenario.safetyStock, baseline.safetyStock)
-    const inventoryDelta = scenario.inventoryValue - baseline.inventoryValue
-    const eboDelta = percentageDelta(scenario.expectedBackorders, baseline.expectedBackorders)
+    const scenarioLevelUsed = clampServiceLevel(compareMode ? scenarioLevel : scenario.params.serviceLevel)
+    const safetyDelta = percentageDelta(scenario.kpis.safetyStock, baseline.kpis.safetyStock)
+    const capitalDelta = scenario.kpis.capitalTiedAvg - baseline.kpis.capitalTiedAvg
+    const eboDelta = percentageDelta(scenario.kpis.expectedBackorders, baseline.kpis.expectedBackorders)
     const direction = scenarioLevelUsed < baseLevel ? 'Reducing' : 'Increasing'
-    return `${direction} service level from ${formatPercent(baseLevel)} → ${formatPercent(scenarioLevelUsed)} changes safety stock by ${formatPercentDelta(safetyDelta)} and shifts inventory by ${fmtEuro(inventoryDelta)}; expected backorders ${formatPercentDelta(eboDelta)}.`
+    return `${direction} service level von ${formatPercent(baseLevel)} → ${formatPercent(scenarioLevelUsed)} verändert den Sicherheitsbestand um ${formatPercentDelta(safetyDelta)} und Kapitalbindung um ${fmtEuro(capitalDelta)}; Backorders ${formatPercentDelta(eboDelta)}.`
   }, [baseline, scenario, compareMode, scenarioLevel])
 
   const deltas = useMemo(() => {
     if (!baseline || !scenario) return null
     return {
-      fillRate: toPercent(scenario.fillRate - baseline.fillRate),
-      expectedBackorders: scenario.expectedBackorders - baseline.expectedBackorders,
-      reorderPoint: scenario.reorderPoint - baseline.reorderPoint,
-      safetyStock: scenario.safetyStock - baseline.safetyStock,
-      inventoryValue: scenario.inventoryValue - baseline.inventoryValue,
-      carryingCostAnnual: scenario.carryingCostAnnual - baseline.carryingCostAnnual,
+      fillRate: toPercent(scenario.kpis.fillRate - baseline.kpis.fillRate),
+      expectedBackorders: scenario.kpis.expectedBackorders - baseline.kpis.expectedBackorders,
+      reorderPoint: scenario.meta.reorderPointUsed - baseline.meta.reorderPointUsed,
+      safetyStock: scenario.kpis.safetyStock - baseline.kpis.safetyStock,
+      capitalTied: scenario.kpis.capitalTiedAvg - baseline.kpis.capitalTiedAvg,
+      ordersPlaced: scenario.kpis.ordersPlaced - baseline.kpis.ordersPlaced,
     }
   }, [baseline, scenario])
+
 
   if (noDataHint) {
     return (
@@ -309,9 +378,9 @@ useEffect(() => {
         </Link>
       </div>
 
-      {meta && (
+      {baselineMeta && (
         <div className="mb-6 rounded-3xl border border-white/10 bg-white/5 p-4 text-sm text-white/70 shadow-[0_0_40px_rgba(130,77,255,0.12)]">
-          Simulation basiert auf realen Forecast & Inventardaten ({filtersLabel} | {meta.skuCount} SKUs, {meta.supplierCount} Suppliers, L≈{meta.avgLeadTime.toFixed(1)} Tage).
+          Simulation basiert auf realen Forecast & Inventardaten ({filtersLabel} | {baselineMeta.skuCount} SKUs, {baselineMeta.supplierCount} Suppliers, L≈{baselineMeta.avgLeadTime != null ? baselineMeta.avgLeadTime.toFixed(1) : '–'} Tage).
         </div>
       )}
 
@@ -495,8 +564,8 @@ useEffect(() => {
             )}
           </button>
           <div className="mt-2 text-xs text-white/60">
-            {meta ? (
-              <span>Context: {meta.skuCount} SKUs, {meta.supplierCount} Suppliers</span>
+            {baselineMeta ? (
+              <span>Context: {baselineMeta.skuCount} SKUs, {baselineMeta.supplierCount} Suppliers</span>
             ) : (
               <span>Context: All data</span>
             )}
@@ -527,12 +596,12 @@ useEffect(() => {
 
         <main className="rounded-3xl border border-white/10 bg-white/5 p-6 ring-1 ring-white/10 backdrop-blur-xl shadow-[0_0_40px_rgba(130,77,255,0.12)]">
           <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
-            <KpiCard title="Fill Rate" value={baseline ? `${toPercent(baseline.fillRate).toFixed(1)} %` : '–'} accent="from-[#34D399] to-[#10B981]" />
-            <KpiCard title="Expected Backorders" value={baseline ? baseline.expectedBackorders.toFixed(1) : '–'} accent="from-[#F87171] to-[#EF4444]" />
-            <KpiCard title="Reorder Point" value={baseline ? baseline.reorderPoint.toFixed(1) : '–'} accent="from-[#60A5FA] to-[#2563EB]" />
-            <KpiCard title="Safety Stock" value={baseline ? baseline.safetyStock.toFixed(1) : '–'} accent="from-[#A855F7] to-[#7C3AED]" />
-            <KpiCard title="Inventory Value" value={baseline ? fmtEuro(baseline.inventoryValue) : '–'} accent="from-[#38BDF8] to-[#0EA5E9]" />
-            <KpiCard title="Carrying Cost" value={baseline ? fmtEuro(baseline.carryingCostAnnual) : '–'} accent="from-[#FB7185] to-[#F43F5E]" />
+            <KpiCard title="Fill Rate" value={baseline ? `${toPercent(baseline.kpis.fillRate).toFixed(1)} %` : '–'} accent="from-[#34D399] to-[#10B981]" />
+            <KpiCard title="Expected Backorders" value={baseline ? baseline.kpis.expectedBackorders.toFixed(1) : '–'} accent="from-[#F87171] to-[#EF4444]" />
+            <KpiCard title="Reorder Point" value={baseline ? baseline.meta.reorderPointUsed.toFixed(1) : '–'} accent="from-[#60A5FA] to-[#2563EB]" />
+            <KpiCard title="Safety Stock" value={baseline ? baseline.kpis.safetyStock.toFixed(1) : '–'} accent="from-[#A855F7] to-[#7C3AED]" />
+            <KpiCard title="Capital Tied" value={baseline ? fmtEuro(baseline.kpis.capitalTiedAvg) : '–'} accent="from-[#38BDF8] to-[#0EA5E9]" />
+            <KpiCard title="Orders Placed" value={baseline ? String(baseline.kpis.ordersPlaced) : '–'} accent="from-[#FB7185] to-[#F43F5E]" />
           </div>
 
           {scenario && deltas && (
@@ -541,17 +610,40 @@ useEffect(() => {
               <div className="grid gap-3 md:grid-cols-3">
                 <DeltaBadge label="Fill Rate" value={`${deltas.fillRate.toFixed(2)} %`} positive={deltas.fillRate >= 0} />
                 <DeltaBadge label="Safety Stock" value={`${deltas.safetyStock.toFixed(1)} Stk`} positive={deltas.safetyStock <= 0} />
-                <DeltaBadge label="Inventory Value" value={fmtEuro(deltas.inventoryValue)} positive={deltas.inventoryValue <= 0} />
+                <DeltaBadge label="Capital Tied" value={fmtEuro(deltas.capitalTied)} positive={deltas.capitalTied <= 0} />
                 <DeltaBadge label="Backorders" value={`${deltas.expectedBackorders.toFixed(1)} Stk`} positive={deltas.expectedBackorders <= 0} />
                 <DeltaBadge label="ROP" value={`${deltas.reorderPoint.toFixed(1)} Stk`} positive={deltas.reorderPoint <= 0} />
-                <DeltaBadge label="Carrying Cost" value={fmtEuro(deltas.carryingCostAnnual)} positive={deltas.carryingCostAnnual <= 0} />
+                <DeltaBadge label="Orders" value={`${deltas.ordersPlaced >= 0 ? '+' : ''}${deltas.ordersPlaced}`} positive={deltas.ordersPlaced <= 0} />
               </div>
             </div>
           )}
 
           <div className="mt-6 h-[360px]">
             <div className="mb-3 flex items-center justify-between text-sm text-white/70">
-              <span>Chart</span>
+              <span>Lagerverlauf</span>
+            </div>
+            <ResponsiveContainer>
+              <LineChart data={timelineData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
+                <XAxis dataKey="label" tick={{ fill: 'rgba(255,255,255,0.8)', fontSize: 12 }} minTickGap={12} />
+                <YAxis tick={{ fill: 'rgba(255,255,255,0.8)', fontSize: 12 }} />
+                <Tooltip
+                  contentStyle={{ background: 'rgba(14,18,27,0.95)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 12, color: '#fff' }}
+                  formatter={(val: any, name: any) => [`${Number(val).toFixed(1)} Stk`, name]}
+                />
+                <Line type="monotone" dataKey="baselineOnHand" name="On-Hand (Baseline)" stroke="#8B5CF6" strokeWidth={2} dot={false} />
+                {scenario && <Line type="monotone" dataKey="scenarioOnHand" name="On-Hand (Scenario)" stroke="#38BDF8" strokeWidth={2} strokeDasharray="4 4" dot={false} />}
+                <Scatter name="Orders" dataKey="baselineOrder" fill="#FACC15" shape="triangle" />
+                {scenario && <Scatter name="Orders (Scenario)" dataKey="scenarioOrder" fill="#FDE68A" shape="triangle" />}
+                <Scatter name="Stockouts" dataKey="baselineStockout" fill="#F43F5E" shape="circle" />
+                {scenario && <Scatter name="Stockouts (Scenario)" dataKey="scenarioStockout" fill="#FB7185" shape="circle" />}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="mt-6 h-[280px]">
+            <div className="mb-3 flex items-center justify-between text-sm text-white/70">
+              <span>Service-Level Trade-Offs</span>
               <label className="flex items-center gap-2 text-xs text-white/60">
                 <span>Chart-Modus</span>
                 <select
@@ -560,8 +652,8 @@ useEffect(() => {
                   className="rounded-lg bg-white/10 px-2 py-1 text-xs text-white ring-1 ring-white/10 focus:outline-none focus:ring-2 focus:ring-[#824DFF]"
                 >
                   <option value="serviceCurve">Service Curve</option>
-                  <option value="costTradeOff">Cost Trade-Off</option>
-                  <option value="risk">Risk (VaR)</option>
+                  <option value="costTradeOff">Capital</option>
+                  <option value="risk">Risk (Backorders)</option>
                 </select>
               </label>
             </div>
@@ -575,7 +667,7 @@ useEffect(() => {
                   formatter={(val: any) => formatTooltipValue(Number(val), chartMode)}
                   labelFormatter={(label: any) => `Service Level: ${label}`}
                 />
-                <Line type="monotone" dataKey="value" stroke="#8B5CF6" strokeWidth={2} dot={{ r: 4 }} />
+                <Line type="monotone" dataKey="value" stroke="#8B5CF6" strokeWidth={2} dot={{ r: 3 }} />
               </LineChart>
             </ResponsiveContainer>
           </div>
@@ -589,21 +681,21 @@ useEffect(() => {
               <div className="rounded-2xl border border-white/10 bg-black/40 p-4">
                 <h3 className="text-sm text-white/80 mb-2">Bestand & Sicherheitsbestand</h3>
                 <ul className="text-sm text-white/70 space-y-1">
-                  <li><span className="text-white/50">Reorder Point:</span> {baseline ? baseline.reorderPoint.toFixed(1) : '–'}</li>
-                  <li><span className="text-white/50">Safety Stock:</span> {baseline ? baseline.safetyStock.toFixed(1) : '–'}</li>
-                  <li><span className="text-white/50">Aktueller Bestand:</span> {form.stock.toFixed(1)}</li>
-                  {baseline?.moqApplied && (
-                    <li><span className="text-white/50">MOQ Adjusted:</span> Ja ({baseline.excessStock?.toFixed(1)} Stk)</li>
+                  <li><span className="text-white/50">Reorder Point:</span> {baseline ? baseline.meta.reorderPointUsed.toFixed(1) : '–'}</li>
+                  <li><span className="text-white/50">Safety Stock:</span> {baseline ? baseline.kpis.safetyStock.toFixed(1) : '–'}</li>
+                  <li><span className="text-white/50">Aktueller Bestand:</span> {inputsRef.current ? inputsRef.current.initialStock.toFixed(1) : form.stock.toFixed(1)}</li>
+                  {baseline?.params.moq && (
+                    <li><span className="text-white/50">MOQ:</span> {baseline.params.moq}</li>
                   )}
                 </ul>
               </div>
               <div className="rounded-2xl border border-white/10 bg-black/40 p-4">
                 <h3 className="text-sm text-white/80 mb-2">Service & Kosten</h3>
                 <ul className="text-sm text-white/70 space-y-1">
-                  <li><span className="text-white/50">Fill Rate:</span> {baseline ? `${toPercent(baseline.fillRate).toFixed(1)} %` : '–'}</li>
-                  <li><span className="text-white/50">Backorders:</span> {baseline ? baseline.expectedBackorders.toFixed(1) : '–'}</li>
-                  <li><span className="text-white/50">Inventory Value:</span> {baseline ? fmtEuro(baseline.inventoryValue) : '–'}</li>
-                  <li><span className="text-white/50">Carrying Cost:</span> {baseline ? fmtEuro(baseline.carryingCostAnnual) : '–'}</li>
+                  <li><span className="text-white/50">Fill Rate:</span> {baseline ? `${toPercent(baseline.kpis.fillRate).toFixed(1)} %` : '–'}</li>
+                  <li><span className="text-white/50">Backorders:</span> {baseline ? baseline.kpis.expectedBackorders.toFixed(1) : '–'}</li>
+                  <li><span className="text-white/50">Capital Tied:</span> {baseline ? fmtEuro(baseline.kpis.capitalTiedAvg) : '–'}</li>
+                  <li><span className="text-white/50">Orders:</span> {baseline ? baseline.kpis.ordersPlaced : '–'}</li>
                 </ul>
               </div>
             </div>
@@ -686,8 +778,8 @@ function fmtEuro(value: number | null | undefined) {
 
 function formatTooltipValue(value: number, mode: 'serviceCurve' | 'costTradeOff' | 'risk') {
   if (mode === 'serviceCurve') return [`${value.toFixed(1)} %`, 'Fill Rate']
-  if (mode === 'costTradeOff') return [fmtEuro(value), 'Inventory Value']
-  return [fmtEuro(value), 'Value-at-Risk']
+  if (mode === 'costTradeOff') return [fmtEuro(value), 'Capital Tied']
+  return [`${value.toFixed(1)} Stk`, 'Expected Backorders']
 }
 
 function formatPercent(level: number) {
