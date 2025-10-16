@@ -153,6 +153,21 @@ class ObjectSchema<T extends Record<string, any>> implements Schema<T> {
   }
 }
 
+class EnumSchema<T extends string> implements Schema<T> {
+  constructor(private readonly values: readonly T[]) {}
+
+  optional(): Schema<T | undefined> {
+    return new OptionalSchema(this)
+  }
+
+  safeParse(value: unknown): SafeParseResult<T> {
+    if (typeof value !== 'string' || !this.values.includes(value as T)) {
+      return { success: false, error: { issues: [{ path: [], message: `Expected one of ${this.values.join(', ')}` }] } }
+    }
+    return { success: true, data: value as T }
+  }
+}
+
 class PreprocessSchema<T> implements Schema<T> {
   constructor(private readonly transform: (value: unknown) => unknown, private readonly inner: Schema<T>) {}
 
@@ -200,6 +215,9 @@ export const z = {
     return new ObjectSchema(
       shape as any,
     ) as unknown as ObjectSchema<{ [K in keyof T]: T[K] extends Schema<infer U> ? U : never }>
+  },
+  enum<T extends string>(values: readonly T[]) {
+    return new EnumSchema(values)
   },
   preprocess<T>(transform: (value: unknown) => unknown, schema: Schema<T>) {
     return new PreprocessSchema(transform, schema)

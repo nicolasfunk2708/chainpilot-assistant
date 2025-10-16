@@ -7,6 +7,7 @@
 
 import React, { useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import { readSharedParams, subscribeSharedParams } from '@/lib/sharedParams'
+import { mirrorIngest } from '@/lib/kenny/mirror'
 
 // ---------------- LocalStorage utils ----------------
 const writeJSON = (k: string, v: any) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }
@@ -362,6 +363,8 @@ export default function UploadPage() {
       fireReady('cp:abc:ready')
       fireReady('cp:analysis:ready')
 
+      void mirrorIngest('upload', it.rows)
+
       setMsg(`ABC gespeichert: ${it.name} → cp.abc.*, cp.analysis.*, cp.rows/cp.mapping (inkl. price_unit)`)
       return
     }
@@ -387,6 +390,8 @@ export default function UploadPage() {
 
       writeJSON('cp.forecast.ready', { at: now, rows: it.rows.length })
       fireReady('cp:forecast:ready')
+
+      void mirrorIngest('upload', it.rows)
 
       setMsg(`Forecast gespeichert: ${it.name} → cp.forecast.* (+ timeseries)`)
       return

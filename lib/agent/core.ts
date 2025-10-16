@@ -7,6 +7,7 @@ import type { Filter } from '@/lib/data/selectors'
 import { detectIntent, type ParsedIntent } from '@/lib/agent/nlp'
 import { appendAudit } from '@/lib/agent/audit'
 import { loadPreferences, updatePreferences, type AgentPreferences } from '@/lib/agent/memory'
+import { parseSimulationAdjustments } from '@/lib/utils/simulationAdjustments'
 
 export type AgentPrompt = {
   text: string
@@ -27,8 +28,14 @@ let lastOrders: OrderLine[] = []
 let lastSimulation: { level: number; result: any; filters?: Filter } | null = null
 let lastOptimization: { recommendation: string; chart: any; worldNotes?: string[] } | null = null
 
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
+
 function formatCurrency(value: number) {
   return value.toLocaleString('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 })
+}
+
+function formatPercent(value: number) {
+  return `${(value * 100).toFixed(1)} %`
 }
 
 function buildWhyClause(parts: Array<string | undefined>): string {
@@ -277,45 +284,109 @@ async function handleRecommendPolicy(parsed: ParsedIntent): Promise<AgentRespons
   }
 }
 
-async function callSimulation(level: number, filters?: Filter) {
-  const payload: Record<string, any> = {
-    policy: 'EOQ_ROP',
-    serviceLevel: level,
+async function callSimulation(level: number, filters?: Filter, overrides?: Record<string, any>) {
+  const payload = {
+    kind: 'capital_at_risk' as const,
+    topN: Math.max(5, Math.min(50, Number((filters as any)?.topN ?? 20))),
   }
-  if (filters) payload.filters = filters
-  const response = await fetch('/api/simulate', {
+  const response = await fetch('/api/kenny/simulate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
   const json = await response.json().catch(() => null)
-  if (!response.ok) {
-    const message = json?.hint || json?.error || 'Simulation API error'
+  if (!response.ok || !json?.ok) {
+    const message = json?.error || 'Simulation API error'
     const error = new Error(message)
     ;(error as any).status = response.status
-    ;(error as any).hint = json?.hint
+    ;(error as any).hint = json?.error
     throw error
   }
-  return json as { series: any[]; kpis: any; meta: any; params: any }
+  const result = json.result ?? {}
+  const rows = (result.table?.rows as any[]) ?? []
+  const totalValue = rows.reduce((sum, row) => sum + Number(row?.stock_value ?? row?.value ?? 0), 0)
+  return {
+    series: rows,
+    kpis: {
+      fillRate: level,
+      capitalTiedAvg: totalValue,
+      safetyStock: Number(rows[0]?.safety_stock ?? 0),
+      expectedBackorders: Number(rows[0]?.expected_backorders ?? 0),
+      stockouts: Number(rows[0]?.stockouts ?? 0),
+    },
+    meta: {
+      reorderPointUsed: Number(rows[0]?.reorder_point ?? 0),
+    },
+    params: {
+      leadTimeDays: overrides?.leadTimeDays ?? Number(rows[0]?.leadtime_days ?? 0),
+    },
+  }
 }
 
 async function handleSimulate(parsed: ParsedIntent, prompt: AgentPrompt): Promise<AgentResponse> {
-  const level = parsed.entities.serviceLevel ?? 0.95
+  const adjustments = parseSimulationAdjustments(prompt.text)
+  const preferences = loadPreferences()
   const filters = mergeFilters(parsed, prompt)
-  const data = await callSimulation(level, filters)
 
-  lastSimulation = { level, result: data, filters }
-  const fillRate = Number(data.kpis?.fillRate ?? 0)
-  const ebo = Number(data.kpis?.expectedBackorders ?? 0)
-  const safety = Number(data.kpis?.safetyStock ?? 0)
-  const rop = Number(data.meta?.reorderPointUsed ?? 0)
+  const baseLevel = clamp(
+    adjustments.absoluteServiceLevel ??
+      parsed.entities.serviceLevel ??
+      preferences.defaultServiceLevel ??
+      0.95,
+    0.5,
+    0.999,
+  )
+
+  const baselineData = await callSimulation(baseLevel, filters)
+  const baseParams = baselineData.params ?? {}
+
+  let scenarioLevel = baseLevel
+  if (adjustments.deltaServiceLevel) {
+    scenarioLevel = clamp(baseLevel + adjustments.deltaServiceLevel, 0.5, 0.999)
+  } else if (adjustments.absoluteServiceLevel != null && parsed.entities.serviceLevel == null) {
+    scenarioLevel = clamp(adjustments.absoluteServiceLevel, 0.5, 0.999)
+  }
+
+  const overrides: Record<string, any> = {}
+  if (adjustments.absoluteLeadTime != null) {
+    overrides.leadTimeDays = Math.max(0, adjustments.absoluteLeadTime)
+  } else if (adjustments.deltaLeadTime != null) {
+    overrides.leadTimeDays = Math.max(0, (baseParams.leadTimeDays ?? 0) + adjustments.deltaLeadTime)
+  }
+
+  const requiresScenario = scenarioLevel !== baseLevel || Object.keys(overrides).length > 0
+  const scenarioData = requiresScenario ? await callSimulation(scenarioLevel, filters, overrides) : baselineData
+
+  lastSimulation = { level: scenarioLevel, result: scenarioData, filters }
+
+  const fillBase = Number(baselineData.kpis?.fillRate ?? 0)
+  const fillScenario = Number(scenarioData.kpis?.fillRate ?? 0)
+  const capitalBase = Number(baselineData.kpis?.capitalTiedAvg ?? 0)
+  const capitalScenario = Number(scenarioData.kpis?.capitalTiedAvg ?? 0)
+  const safetyScenario = Number(scenarioData.kpis?.safetyStock ?? 0)
+  const ropScenario = Number(scenarioData.meta?.reorderPointUsed ?? 0)
+  const backordersScenario = Number(scenarioData.kpis?.expectedBackorders ?? 0)
+  const stockoutDelta = Number(scenarioData.kpis?.stockouts ?? 0) - Number(baselineData.kpis?.stockouts ?? 0)
+
+  const fillDelta = (fillScenario - fillBase) * 100
+  const capitalDeltaPct = capitalBase > 0 ? ((capitalScenario - capitalBase) / capitalBase) * 100 : 0
+
+  const reasons: string[] = []
+  if (scenarioLevel !== baseLevel) reasons.push(`Service Level ${formatPercent(baseLevel)} → ${formatPercent(scenarioLevel)}`)
+  if (overrides.leadTimeDays != null) reasons.push(`Lead Time → ${overrides.leadTimeDays.toFixed(1)} Tage`)
+
   const why = buildWhyClause([
-    `Fill Rate ${(fillRate * 100).toFixed(1)} %`,
-    `Kapitalbindung ${formatCurrency(data.kpis?.capitalTiedAvg ?? 0)}`,
+    reasons.join(', ') || undefined,
+    `Kapitalbindung ${formatCurrency(capitalScenario)} (${capitalDeltaPct >= 0 ? '+' : ''}${capitalDeltaPct.toFixed(1)} %)`,
+    `Fill Rate ${(fillScenario * 100).toFixed(1)} % (${fillDelta >= 0 ? '+' : ''}${fillDelta.toFixed(1)} pp)`,
   ])
 
+  const summary =
+    `${reasons.join(', ') || 'Simulation'} → Fill ${(fillScenario * 100).toFixed(1)} %, Sicherheit ${safetyScenario.toFixed(0)}, ROP ${ropScenario.toFixed(0)}, ` +
+    `Backorders ${backordersScenario.toFixed(1)} (Stockouts Δ${stockoutDelta >= 0 ? '+' : ''}${stockoutDelta}).${why}`
+
   return {
-    summary: `Service-Level ${Math.round(level * 100)} % → Fill ${(fillRate * 100).toFixed(1)} %, Sicherheitsbestand ${safety.toFixed(0)}, ROP ${rop.toFixed(0)}.${why}`,
+    summary,
     usedTools: ['nlp', 'simulation_api'],
     visuals: [
       {
@@ -323,16 +394,16 @@ async function handleSimulate(parsed: ParsedIntent, prompt: AgentPrompt): Promis
         id: 'simulation-kpi',
         payload: {
           items: [
-            { label: 'Fill Rate', value: `${(fillRate * 100).toFixed(1)} %` },
-            { label: 'Backorders', value: ebo.toFixed(1) },
-            { label: 'Safety Stock', value: safety.toFixed(0) },
-            { label: 'ROP', value: rop.toFixed(0) },
+            { label: 'Fill Rate', value: `${(fillScenario * 100).toFixed(1)} %` },
+            { label: 'Δ Fill', value: `${fillDelta >= 0 ? '+' : ''}${fillDelta.toFixed(1)} pp` },
+            { label: 'Kapitalbindung', value: formatCurrency(capitalScenario) },
+            { label: 'Backorders', value: backordersScenario.toFixed(1) },
           ],
         },
       },
     ],
     actions: [
-      { label: 'What-If öffnen', href: '/what-if' },
+      { label: 'Simulation im Workspace öffnen', href: '/workspace' },
       { label: 'Kapitalbindung optimieren', run: { text: 'optimize capital', context: prompt.context } },
     ],
   }

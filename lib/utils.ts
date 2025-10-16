@@ -1,9 +1,9 @@
 // lib/utils.ts
 
 /**
- * Gibt einen zufälligen Motivationsspruch für Kenny zurück.
+ * Gibt einen zufälligen Motivationsspruch für den ChainPilot Agent zurück.
  */
-export function getRandomKennyQuote(): string {
+export function getRandomAgentQuote(): string {
   const quotes = [
     "Keep calm and optimize the supply chain.",
     "Trust the forecast — but verify the data.",

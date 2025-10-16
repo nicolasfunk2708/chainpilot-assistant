@@ -6,8 +6,6 @@
 import React from 'react'
 import Topbar from '@/components/Topbar'
 import SidebarNav from '@/components/SidebarNav'
-import KennyGlobal from '@/components/KennyGlobal'
-import AppKennyEventBridge from '@/components/AppKennyEventBridge' // ✅ Bridge-Import
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
@@ -27,12 +25,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           {children}
         </section>
       </main>
-
-      {/* Globaler Kenny */}
-      <KennyGlobal />
-
-      {/* 🔇 Unsichtbare Kenny-Event-Bridge (nur wenn Flag aktiv) */}
-      {process.env.NEXT_PUBLIC_KENNY === '1' && <AppKennyEventBridge />}
     </div>
   )
 }

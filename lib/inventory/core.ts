@@ -1,6 +1,6 @@
 import { z } from '@/lib/utils/zod-server'
 
-export const SimulationPolicies = ['EOQ_ROP', 'MIN_MAX', 'PERIODIC'] as const
+export const SimulationPolicies = ['EOQ_ROP', 'MinMax', 'Periodic'] as const
 export type InventoryPolicy = (typeof SimulationPolicies)[number]
 
 export type DemandSeriesPoint = { date?: string; demand: number }
@@ -193,15 +193,15 @@ export function simulateInventory(params: SimulationParams): SimulationResult {
     const pending = Object.values(inbound).reduce((sum, qty) => sum + qty, 0)
     let orderQty = 0
 
-    if (policy === 'EOQ_ROP') {
+  if (policy === 'EOQ_ROP') {
       if (onHand + pending <= reorderPoint) {
         orderQty = baseOrderQty
       }
-    } else if (policy === 'MIN_MAX') {
+    } else if (policy === 'MinMax') {
       if (onHand + pending <= minLevel) {
         orderQty = Math.max(0, maxLevel - (onHand + pending))
       }
-    } else if (policy === 'PERIODIC') {
+    } else if (policy === 'Periodic') {
       if (day % reviewPeriod === 0) {
         const target = demandMean * (leadTimeDays + reviewPeriod) + safetyStock
         orderQty = Math.max(0, target - (onHand + pending))

@@ -5,7 +5,11 @@
 
 import React, { useMemo, useRef, useState, useEffect, useCallback } from 'react'; // fix: include useCallback for stable handlers
 import { motion, AnimatePresence } from 'framer-motion';
-import KennyBridge from "@/components/KennyBridge"; // KENNY: non-invasive bridge
+import { VizPanelProvider, useVizPanel } from '@/components/agent/VizPanelContext';
+import VizPanel from '@/components/agent/VizPanel';
+import type { VizSpec } from '@/kenny-engine/types';
+import { openPage, setFilter as cmdSetFilter, selectSKU as cmdSelectSKU, download as cmdDownload } from '@/lib/agent/commands';
+import { toSimInputFromText } from '@/lib/agent/intent';
 
 // ===== Types =====
 type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
@@ -37,6 +41,29 @@ type KnowledgePack = {
   topByACV?: Array<{ sku: string; acv: number; cov: number; class_: 'A' | 'B' | 'C'; supplier?: string }>;
   alerts?: { low?: Array<{ sku: string; cov: number; value: number }>; excess?: Array<{ sku: string; cov: number; value: number }> };
   suppliers?: Array<{ supplier: string; value: number; skus: number; A: number; B: number; C: number; low: number; excess: number }>;
+};
+
+type UICommand =
+  | { type: 'openPage'; page: 'upload' | 'forecast' | 'abc' | 'eoq' }
+  | { type: 'setFilter'; page: 'upload' | 'forecast' | 'abc' | 'eoq'; filter: Record<string, any> }
+  | { type: 'selectSKU'; sku: string; page?: 'upload' | 'forecast' | 'abc' | 'eoq' }
+  | { type: 'showViz'; spec: VizSpec }
+  | { type: 'download'; filename: string; mime: string; data: string };
+
+type AgentPayload = {
+  message?: string;
+  commands?: UICommand[];
+  result?: {
+    viz?: VizSpec;
+    table?: { columns: string[]; rows: any[] };
+    kpis?: Record<string, number | string>;
+    download?: { filename: string; mime: string; data: string };
+  };
+  insights?: Array<{ summary: string; tag: string; timestamp: string }>;
+};
+
+type AgentResponse = AgentPayload & {
+  message: { role: 'assistant'; content: string; tool_calls?: ToolCall[] };
 };
 
 declare global {
@@ -127,7 +154,8 @@ function repairHistory(history: ChatMessage[]): ChatMessage[] {
 }
 
 // ===== Component =====
-export default function ChainPilotAssistant({ context }: { context?: string }) {
+function ChainPilotAssistantInner({ context }: { context?: string }) {
+  const { setSpec } = useVizPanel();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -198,8 +226,82 @@ export default function ChainPilotAssistant({ context }: { context?: string }) {
     return { error: 'unknown-tool' };
   };
 
+  const applyAgentPayload = useCallback(
+    (payload?: AgentPayload | null) => {
+      if (!payload) return;
+      if (payload.result?.viz) {
+        setSpec(payload.result.viz);
+      }
+      if (payload.result?.download) {
+        const dl = payload.result.download;
+        cmdDownload(dl.filename, dl.mime, dl.data);
+      }
+      if (Array.isArray(payload.commands)) {
+        for (const command of payload.commands) {
+          switch (command.type) {
+            case 'showViz':
+              setSpec(command.spec);
+              break;
+            case 'openPage':
+              openPage(command.page);
+              break;
+            case 'setFilter':
+              cmdSetFilter(command.page, command.filter || {});
+              break;
+            case 'selectSKU':
+              cmdSelectSKU(command.page ?? 'eoq', command.sku);
+              break;
+            case 'download':
+              cmdDownload(command.filename, command.mime, command.data);
+              break;
+            default:
+              break;
+          }
+        }
+      }
+    },
+    [setSpec]
+  );
+
+  const handleUserMessage = useCallback(
+    async (text: string): Promise<string | null> => {
+      const simInput = toSimInputFromText(text);
+
+      if (!simInput && /orders due today|heute fällige bestellungen/i.test(text)) {
+        const resp = await fetch('/api/kenny/export/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ todayOnly: true }),
+        });
+        const { ok, result, error } = await resp.json();
+        if (!ok) {
+          throw new Error(error || 'Export fehlgeschlagen');
+        }
+        applyAgentPayload({ result });
+        return result?.title || 'CSV-Export gestartet.';
+      }
+
+      if (!simInput) {
+        return null;
+      }
+
+      const resp = await fetch('/api/kenny/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(simInput),
+      });
+      const { ok, result, error } = await resp.json();
+      if (!ok) {
+        throw new Error(error || 'Simulation fehlgeschlagen');
+      }
+      applyAgentPayload({ result });
+      return result?.title || 'Simulation abgeschlossen.';
+    },
+    [applyAgentPayload]
+  );
+
   // -------- API loop (client orchestrates tool calls) --------
-  const callAssistant = async (history: ChatMessage[]) => {
+  const callAssistant = async (history: ChatMessage[]): Promise<AgentResponse> => {
     const knowledgePack = buildKnowledgePack();
     const clean = repairHistory(history);
     const payload = { messages: clean as any, tools, knowledgePack, pageContext: context };
@@ -207,7 +309,8 @@ export default function ChainPilotAssistant({ context }: { context?: string }) {
     let data: any = null;
     try { data = await res.json(); } catch {}
     if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-    return data; // { message }
+    const safeMessage = data?.message ?? { role: 'assistant', content: '' };
+    return { ...data, message: safeMessage } as AgentResponse; // { message, ... }
   };
 
   const buildKnowledgePack = (): KnowledgePack => {
@@ -258,8 +361,17 @@ export default function ChainPilotAssistant({ context }: { context?: string }) {
     setMessages(hist);
 
     try {
+      const handledResponse = await handleUserMessage(content);
+      if (handledResponse) {
+        const finalMessage: ChatMessage = { role: 'assistant', content: handledResponse };
+        hist = [...hist, finalMessage];
+        setMessages(hist);
+        return;
+      }
       while (true) {
-        const { message }: { message: { role: 'assistant'; content: string; tool_calls?: ToolCall[] } } = await callAssistant(hist);
+        const response = await callAssistant(hist);
+        applyAgentPayload(response);
+        const message = response.message || { role: 'assistant', content: '', tool_calls: [] };
         if (message.tool_calls && message.tool_calls.length) {
           const plainAssistant: ChatMessage = {
             role: 'assistant',
@@ -295,7 +407,7 @@ export default function ChainPilotAssistant({ context }: { context?: string }) {
       setBusy(false);
       setTimeout(() => inputRef.current?.focus(), 0);
     }
-  }, [text, busy, messages, callAssistant, toolHandler, typeOut]);
+  }, [text, busy, messages, handleUserMessage, callAssistant, toolHandler, typeOut, applyAgentPayload]);
 
   const quick = [
     'Welche 10 SKUs binden das meiste Kapital?',
@@ -339,49 +451,8 @@ export default function ChainPilotAssistant({ context }: { context?: string }) {
     return () => { (window as any).ChainPilotBridge = prev; };
   }, [onSend]);
 
-  // --------- NEU: Kenny → Assistant Event-Bridge (append message) ---------
-  useEffect(() => {
-    const onAppend = (e: any) => {
-      const detail = e?.detail || {};
-      const role = (detail.role as ChatMessage['role']) || 'assistant';
-      const content = typeof detail.content === 'string' ? detail.content : '';
-      if (!content) return;
-      setOpen(true);
-      setMessages((m) => [...m, { role, content }]);
-    };
-    window.addEventListener('cp:assistant:append', onAppend as any);
-    return () => window.removeEventListener('cp:assistant:append', onAppend as any);
-  }, []);
-
   return (
     <>
-      {/* KENNY: invisible, no UI change */}
-      {process.env.NEXT_PUBLIC_KENNY === "1" && (
-        <KennyBridge
-          enabled
-          mode="advisor"
-          onOutput={(out) => {
-            // Kenny meldet Ergebnisse → als normale Assistant-Nachricht anhängen
-            window.dispatchEvent(
-              new CustomEvent("cp:assistant:append", {
-                detail: {
-                  role: "assistant", // optional: "kenny" wenn du eine spezielle Bubble willst
-                  content: out?.final?.message ?? "Kenny hat Ergebnisse vorbereitet.",
-                  thought: out?.thought,
-                  results: out?.results,
-                },
-              })
-            );
-            // Dezentes Info-Toast (falls vorhanden)
-            window.dispatchEvent(
-              new CustomEvent("cp:toast", {
-                detail: { type: "info", text: "Kenny hat neue Ergebnisse vorbereitet." },
-              })
-            );
-          }}
-        />
-      )}
-
       <motion.button
         onClick={() => setOpen((v) => !v)}
         whileHover={{ scale: 1.04 }}
@@ -500,5 +571,18 @@ function MessageBubble({ role, content }: { role: 'user'|'assistant'|'system'|'t
         </div>
       ))}
     </div>
+  );
+}
+
+export default function ChainPilotAssistant(props: { context?: string }) {
+  return (
+    <VizPanelProvider>
+      <div className="w-full h-full grid grid-cols-1 md:grid-cols-[1fr_minmax(360px,520px)] bg-transparent">
+        <section className="min-h-0">
+          <ChainPilotAssistantInner {...props} />
+        </section>
+        <VizPanel />
+      </div>
+    </VizPanelProvider>
   );
 }

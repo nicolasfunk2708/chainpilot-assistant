@@ -38,20 +38,9 @@ const ReorderIcon = (p: React.SVGProps<SVGSVGElement>) => (
     <path d="M3 7h13" /><path d="M3 12h18" /><path d="M3 17h8" />
   </svg>
 )
-const CoinsIcon = (p: React.SVGProps<SVGSVGElement>) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" {...p}>
-    <ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5v6c0 1.7 4 3 9 3s9-1.3 9-3V5" /><path d="M3 11v6c0 1.7 4 3 9 3s9-1.3 9-3v-6" />
-  </svg>
-)
 const ActivityIcon = (p: React.SVGProps<SVGSVGElement>) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" {...p}>
     <path d="M22 12H18l-3 7-4-14-3 7H2" />
-  </svg>
-)
-const CompassIcon = (p: React.SVGProps<SVGSVGElement>) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" {...p}>
-    <circle cx="12" cy="12" r="10" />
-    <polygon points="12 6 16 12 12 18 8 12" />
   </svg>
 )
 
@@ -64,8 +53,6 @@ const toolItems: Item[] = [
   { href: '/forecast', label: 'Forecasting', Icon: ActivityIcon },
   { href: '/abc', label: 'Stock-ABC & Coverage', Icon: PieIcon },
   { href: '/eoq', label: 'EOQ & Reorder', Icon: ReorderIcon },
-  { href: '/what-if', label: 'What-If Studio', Icon: CompassIcon },
-  { href: '/service', label: 'Service & NWC', Icon: CoinsIcon },
 ]
 
 export default function SidebarNav() {

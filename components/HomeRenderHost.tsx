@@ -1,6 +1,6 @@
 // =============================================
-// components/HomeRenderHost.tsx — Render-Ziel für Kenny auf der Startseite
-// - Hört auf 'cp:kenny:render' und zeigt Widgets/Tabellen/Listen/Charts
+// components/HomeRenderHost.tsx — Render-Ziel für den ChainPilot Agent auf der Startseite
+// - Hört auf das Event 'cp:agent:render' und zeigt Widgets/Tabellen/Listen/Charts
 // - Queries nutzen LocalStorage (cp.eoq.results, cp.abc.summary, cp.eoq.projection.*)
 // - stockProjection: nutzt bevorzugt vorkalkulierte EOQ-Serien (Konsistenz!)
 // =============================================
@@ -281,8 +281,8 @@ export default function HomeRenderHost() {
       const materialized = spec.kind === 'query' ? runQuery(spec) : spec
       setCards(prev => [materialized, ...prev].slice(0, 6))
     }
-    window.addEventListener('cp:kenny:render', handler as any)
-    return () => window.removeEventListener('cp:kenny:render', handler as any)
+    window.addEventListener('cp:agent:render', handler as any)
+    return () => window.removeEventListener('cp:agent:render', handler as any)
   }, [runQuery])
 
   if (!cards.length) return null
@@ -429,5 +429,3 @@ export default function HomeRenderHost() {
     </div>
   )
 }
-
-

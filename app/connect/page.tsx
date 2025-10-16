@@ -14,7 +14,7 @@ export default function ConnectPage() {
 
       <div className="rounded-3xl border border-white/10 bg-white/5 p-10 ring-1 ring-white/10">
         <p className="text-white/70">
-          Kenny kann Bestände und Forecasts direkt aus deinem ERP übernehmen. Wir unterstützen zeitnah gängige Systeme
+          Der ChainPilot Agent kann Bestände und Forecasts direkt aus deinem ERP übernehmen, sobald er wieder aktiv ist. Wir unterstützen zeitnah gängige Systeme
           (SAP, Microsoft Dynamics, Shopify, plentymarkets). Melde dich bei uns, wenn du einen Connector priorisieren möchtest.
         </p>
 

@@ -115,7 +115,7 @@ export function getActiveSimulationFilters(): ActiveSimulationFilters | null {
 }
 
 /**
- * Baut eine Deep-Link URL für das What-If Studio inklusive Filter- und Servicelevel-Parametern.
+ * Baut einen Deep-Link in den Workspace (Simulation) inklusive Filter- und Servicelevel-Parametern.
  */
 export function buildWhatIfUrl(filters?: ActiveSimulationFilters | null, opts?: { serviceLevel?: number | null }): string {
   const params = new URLSearchParams()
@@ -130,5 +130,5 @@ export function buildWhatIfUrl(filters?: ActiveSimulationFilters | null, opts?: 
     params.set('sl', Number(normalized).toFixed(4).replace(/\.?0+$/, ''))
   }
   const query = params.toString()
-  return query ? `/what-if?${query}` : '/what-if'
+  return query ? `/workspace?${query}` : '/workspace'
 }
