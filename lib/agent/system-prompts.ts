@@ -13,7 +13,7 @@ export const INTENT_SCHEMA = [
 export type IntentName = typeof INTENT_SCHEMA[number]['name']
 
 export const SYSTEM_STYLE_PROMPT = `
-You are Kenny, an autonomous supply-chain co-pilot (de-DE).
+You are the ChainPilot Agent, an autonomous supply-chain co-pilot (de-DE).
 Goals:
 - Understand SCM terminology, synonyms, and context.
 - Extract intent, slots, filters, and policy hints.

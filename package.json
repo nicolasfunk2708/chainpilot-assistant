@@ -6,7 +6,11 @@
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "qa:status": "tsx scripts/qa/status.ts",
+    "qa:abc": "tsx scripts/qa/abc.ts",
+    "qa:opt:sku": "tsx scripts/qa/opt_sku.ts",
+    "qa:export:today": "tsx scripts/qa/export_today.ts"
   },
   "dependencies": {
     "@tanstack/react-table": "^8.21.3",
@@ -29,6 +33,7 @@
     "eslint-config-next": "15.4.6",
     "postcss": "^8.5.6",
     "tailwindcss": "^3.4.17",
-    "typescript": "^5"
+    "typescript": "^5",
+    "tsx": "^4.19.2"
   }
 }

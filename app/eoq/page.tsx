@@ -14,13 +14,20 @@
 
 'use client'
 
-import React, { useEffect, useMemo, useState } from 'react' // fix: drop unused useRef import
-import { readSharedParams, writeSharedParams, subscribeSharedParams } from '@/lib/sharedParams'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ResponsiveContainer,
-  LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip, Legend, ReferenceLine, Scatter,
+  LineChart, Line, CartesianGrid, XAxis, YAxis, Tooltip, Legend, ReferenceLine,
 } from 'recharts'
-import type { SimulationResult as EngineSimulationResult, SimulationParams } from '@/lib/inventory/core'
+import {
+  zFor,
+  addDays as addDaysUTC,
+  ceilToIncrement,
+} from '@/lib/inventory/local_eoq'
+import { buildDailyDemandBySku } from '@/features/forecast/logic'
+import { onCommand } from '@/lib/agent/bus'
+import { mirrorIngest, trackParam } from '@/lib/kenny/mirror'
+import { computeOrdersTableRows, setOrdersComputationContext, type RowOut } from '@/features/eoq/logic'
 
 
 
@@ -101,40 +108,17 @@ const fmtDateDE = (iso?: string) => {
   const s = String(iso).slice(0,10); const [y,m,d] = s.split('-'); return `${d}.${m}.${y}`
 }
 
-const _median = (arr: number[]) => { // fix: mark helper as intentionally unused for lint
-  const a = arr.filter(Number.isFinite).sort((x,y)=>x-y)
-  if (!a.length) return 0
-  const m = Math.floor(a.length/2)
-  return a.length%2 ? a[m] : (a[m-1]+a[m])/2
-}
 const mean = (arr: number[]) => arr.length ? (arr.reduce((s,x)=>s+x,0)/arr.length) : 0
 const stddev = (arr: number[]) => { const m = mean(arr); return Math.sqrt(mean(arr.map(x=> (x-m)*(x-m)))) }
 
-function zFor(serviceLevel: number) {
-  const table: Record<string, number> = { '0.80':0.8416, '0.85':1.036, '0.90':1.2816, '0.95':1.6449, '0.97':1.8808, '0.98':2.0537, '0.99':2.3263 }
-  const key = serviceLevel.toFixed(2)
-  if (table[key] != null) return table[key]
-  const keys = Object.keys(table).map(Number).sort((a,b)=>a-b)
-  const p = Math.min(0.999, Math.max(0.5, serviceLevel))
-  for (let i=1;i<keys.length;i++){ const lo = keys[i-1], hi = keys[i]; if (p>=lo && p<=hi){ const zl = table[lo.toFixed(2)], zh = table[hi.toFixed(2)]; const t=(p-lo)/(hi-lo); return zl + t*(zh-zl) }}
-  return table['0.95']
-}
-
-const ceilToIncrement = (qty: number, inc: number) => {
-  const i = Math.max(1, Math.round(inc||1))
-  return Math.ceil(Math.max(0, qty) / i) * i
-}
-
-// Date helpers
-function addDays(iso: string, n: number) {
-  const d = new Date(iso + 'T00:00:00Z')
-  d.setUTCDate(d.getUTCDate() + n)
-  return d.toISOString().slice(0,10)
-}
-function diffDays(aISO: string, bISO: string) {
-  const a = Date.parse(aISO + 'T00:00:00Z')
-  const b = Date.parse(bISO + 'T00:00:00Z')
-  return Math.max(1, Math.round((b - a) / (24*3600*1000)))
+function useTrackParamChange<T>(page: string, param: string, value: T) {
+  const prevRef = useRef<T>(value)
+  useEffect(() => {
+    const prev = prevRef.current
+    if (Object.is(prev, value)) return
+    trackParam(page, param, prev, value)
+    prevRef.current = value
+  }, [page, param, value])
 }
 
 // ---------------- ABC helpers ----------------
@@ -198,51 +182,6 @@ function getForecastFuture(): TimeseriesRow[] {
 }
 
 // --- Zukunftsreihe -> tägliche Reihe pro SKU ausrollen ---
-function groupFutureBySku(fut: TimeseriesRow[]) {
-  const bySku = new Map<string, Map<string, number>>() // date->sum
-  for (const r of fut) {
-    const sku = String(r.sku)
-    const d = String(r.date).slice(0,10)
-    if (!bySku.has(sku)) bySku.set(sku, new Map())
-    const m = bySku.get(sku)!
-    m.set(d, (m.get(d) || 0) + (Number(r.demand) || 0))
-  }
-  const steps = new Map<string, { date: string; qty: number }[]>()
-  for (const [sku, m] of bySku) {
-    const arr = Array.from(m.entries()).map(([date, qty]) => ({ date, qty }))
-      .sort((a,b)=> a.date.localeCompare(b.date))
-    steps.set(sku, arr)
-  }
-  return steps
-}
-function defaultGapForAgg(agg?: ForecastConfig['aggregation']) {
-  if (agg === 'weekly') return 7
-  if (agg === 'monthly') return 30
-  return 1
-}
-function buildDailyDemandBySku(fut: TimeseriesRow[], agg?: ForecastConfig['aggregation']) {
-  const stepsBySku = groupFutureBySku(fut)
-  const out = new Map<string, Map<string, number>>() // sku -> (date -> daily qty)
-  const fallbackGap = defaultGapForAgg(agg)
-
-  for (const [sku, steps] of stepsBySku) {
-    const daily = new Map<string, number>()
-    if (steps.length === 0) { out.set(sku, daily); continue }
-
-    for (let i = 0; i < steps.length; i++) {
-      const cur = steps[i]
-      const nextStart = steps[i+1]?.date ?? addDays(cur.date, fallbackGap)
-      const span = Math.max(1, diffDays(cur.date, nextStart))
-      const perDay = (Number(cur.qty) || 0) / span
-      for (let d = 0; d < span; d++) {
-        const day = addDays(cur.date, d)
-        daily.set(day, (daily.get(day) || 0) + perDay)
-      }
-    }
-    out.set(sku, daily)
-  }
-  return out
-}
 function computeDemandStatsFromDaily(dailyBySku: Map<string, Map<string, number>>): DemandStats {
   const out: DemandStats = {}
   for (const [sku, m] of dailyBySku) {
@@ -258,8 +197,6 @@ function computeDemandStatsFromDaily(dailyBySku: Map<string, Map<string, number>
 }
 
 // ---------------- Defaults ----------------
-const DEFAULT_ROUND_INC = 1
-
 // =============================================
 // Component
 // =============================================
@@ -281,18 +218,14 @@ export default function EOQPage() {
 
   // ---- ABC data
   const [abcRows, setAbcRows] = useState<CanonRow[]>([])
-  const [abcClassBySku, setAbcClassBySku] = useState<Record<string,'A'|'B'|'C'|undefined>>({})
   useEffect(() => {
     const refresh = () => {
       const { rows, map } = pickABCSource()
-      if (!rows?.length || !map) { setAbcRows([]); setAbcClassBySku({}); return }
+      if (!rows?.length || !map) { setAbcRows([]); return }
       const canon = mapRows(rows, map)
       const thr = readJSON<{A:number;B:number}>('cp.abc.thresholds') || { A:80, B:95 }
       const ranked = computeABC(canon, thr.A ?? 80, thr.B ?? 95)
       setAbcRows(ranked)
-      const cls: Record<string,'A'|'B'|'C'|undefined> = {}
-      for (const r of ranked) cls[r.sku] = r.cls
-      setAbcClassBySku(cls)
     }
     refresh()
     const onStorage = (e: StorageEvent) => {
@@ -309,6 +242,12 @@ export default function EOQPage() {
     }
   }, [])
 
+  const abcClassBySku = useMemo(() => {
+    const cls: Record<string,'A'|'B'|'C'|undefined> = {}
+    for (const r of abcRows) cls[r.sku] = r.cls
+    return cls
+  }, [abcRows])
+
   const suppliers = useMemo(() => {
     const set = new Set<string>()
     for (const r of abcRows) if (r.supplier) set.add(r.supplier)
@@ -324,8 +263,6 @@ export default function EOQPage() {
 
   // ---- Forecast future + daily maps + demand stats
   const [future, setFuture] = useState<TimeseriesRow[]>([])
-  const [dailyBySku, setDailyBySku] = useState<Map<string, Map<string, number>>>(new Map())
-  const [demandStats, setDemandStats] = useState<DemandStats>({})
   useEffect(() => {
     const refresh = () => setFuture(getForecastFuture())
     refresh()
@@ -337,18 +274,25 @@ export default function EOQPage() {
       window.removeEventListener('cp:forecast:ready', refresh as any)
     }
   }, [])
-  useEffect(() => {
-    const daily = buildDailyDemandBySku(future, fcCfg?.aggregation)
-    setDailyBySku(daily)
-    setDemandStats(computeDemandStatsFromDaily(daily))
-  }, [future, fcCfg?.aggregation])
+
+  const dailyBySku = useMemo(
+    () => buildDailyDemandBySku(future, fcCfg?.aggregation),
+    [future, fcCfg?.aggregation],
+  )
+  const demandStats = useMemo(
+    () => computeDemandStatsFromDaily(dailyBySku),
+    [dailyBySku],
+  )
 
   // ---- Filter state (SKU jetzt Dropdown)
   const [supplierFilter, setSupplierFilter] = useState<string>('')
   const [abcFilter, setAbcFilter] = useState<string>('') // 'A'|'B'|'C'|''
   const [skuFilter, setSkuFilter] = useState<string>('') // jetzt exakter Dropdown-Wert
   const [onlyReorderNow, setOnlyReorderNow] = useState<boolean>(false)
-  const [sharedHydrated, setSharedHydrated] = useState(false)
+  useTrackParamChange('eoq', 'supplierFilter', supplierFilter)
+  useTrackParamChange('eoq', 'abcFilter', abcFilter)
+  useTrackParamChange('eoq', 'skuFilter', skuFilter)
+  useTrackParamChange('eoq', 'onlyReorderNow', onlyReorderNow)
     // Initial: Filter aus LS übernehmen, falls die Bridge bereits geschrieben hat
   useEffect(() => {
     const f = readJSON<any>('cp.eoq.filters')
@@ -360,7 +304,7 @@ export default function EOQPage() {
     if (typeof f.coverageMax === 'number') { /* aktuell nicht in UI */ }
     if (typeof f.orderNow === 'boolean') setOnlyReorderNow(!!f.orderNow)
   }, [])
-  // Listener: reagiert auf Agent-Bridge (cp:kenny:setFilter -> cp:filters:changed)
+  // Listener: reagiert auf die legacy Agent-Bridge (internes Event -> cp:filters:changed)
   useEffect(() => {
     const handler = (e: Event) => {
       const f = (e as CustomEvent).detail || {}
@@ -375,59 +319,33 @@ export default function EOQPage() {
   }, [])
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
-    const shared = readSharedParams()
-    if (typeof shared.serviceLevel === 'number') {
-      const nextPct = shared.serviceLevel * 100
-      setServiceLevelPct((prev) => (prev === nextPct ? prev : nextPct))
-    }
-    if (shared.supplier !== undefined) {
-      const nextSupplier = shared.supplier ?? ''
-      setSupplierFilter((prev) => (prev === nextSupplier ? prev : nextSupplier))
-    }
-    if (shared.abcFilter !== undefined) {
-      const nextAbc = (shared.abcFilter as string | null) ?? ''
-      setAbcFilter((prev) => (prev === nextAbc ? prev : nextAbc))
-    }
-    setSharedHydrated(true)
-    const unsubscribe = subscribeSharedParams((next) => {
-      if (typeof next.serviceLevel === 'number') {
-        const pct = next.serviceLevel * 100
-        setServiceLevelPct((prev) => (prev === pct ? prev : pct))
-      } else if (next.serviceLevel === null) {
-        setServiceLevelPct((prev) => (prev === 95 ? prev : 95))
+    return onCommand(evt => {
+      if (evt.type === 'setFilter' && evt.page === 'eoq') {
+        if (evt.filter?.supplier !== undefined) setSupplierFilter(evt.filter.supplier ?? '')
+        if (evt.filter?.abc !== undefined) setAbcFilter(evt.filter.abc ?? '')
+        if (evt.filter?.sku !== undefined) setSkuFilter(evt.filter.sku ?? '')
+        if (evt.filter?.orderNow !== undefined) setOnlyReorderNow(!!evt.filter.orderNow)
       }
-      if (next.supplier !== undefined) {
-        const supplierValue = next.supplier ?? ''
-        setSupplierFilter((prev) => (prev === supplierValue ? prev : supplierValue))
-      }
-      if (next.abcFilter !== undefined) {
-        const filterValue = (next.abcFilter as string | null) ?? ''
-        setAbcFilter((prev) => (prev === filterValue ? prev : filterValue))
+      if (evt.type === 'selectSKU' && evt.page === 'eoq') {
+        setSkuFilter(evt.sku)
       }
     })
-    return unsubscribe
   }, [])
 
 
   // ---- Servicelevel (in Setup-Kachel)
-const [serviceLevelPct, setServiceLevelPct] = useState<number>(() => {
-  const saved = readJSON<number>('cp.eoq.serviceLevelPct')
-  return Number.isFinite(saved as any) ? (saved as number) : 95
-})
-useEffect(() => { writeJSON('cp.eoq.serviceLevelPct', serviceLevelPct) }, [serviceLevelPct])
-
-useEffect(() => {
-  if (!sharedHydrated) return
-  writeSharedParams({
-    serviceLevel: serviceLevelPct / 100,
-    supplier: supplierFilter ? supplierFilter : null,
-    abcFilter: abcFilter ? (abcFilter as 'A' | 'B' | 'C') : null,
+  const [serviceLevelPct, setServiceLevelPct] = useState<number>(() => {
+    const saved = readJSON<number>('cp.eoq.serviceLevelPct')
+    return Number.isFinite(saved as any) ? (saved as number) : 95
   })
-}, [serviceLevelPct, supplierFilter, abcFilter, sharedHydrated])
+  useEffect(() => { writeJSON('cp.eoq.serviceLevelPct', serviceLevelPct) }, [serviceLevelPct])
+  useTrackParamChange('eoq', 'serviceLevelPct', serviceLevelPct)
 
   // ------- Global-Chart Controls -------
+  const [globalMode, setGlobalMode] = useState<'units' | 'eur' | 'coverage'>('units')
   const [globalHorizon, setGlobalHorizon] = useState<number>(90)
+  useTrackParamChange('eoq', 'globalMode', globalMode)
+  useTrackParamChange('eoq', 'globalHorizon', globalHorizon)
 
   // ---- Setup-Parameter + Start-Flag
   const [orderCost, setOrderCost] = useState<number>(() => {
@@ -442,16 +360,19 @@ useEffect(() => {
   useEffect(() => { writeJSON('cp.eoq.adminCost', orderCost) }, [orderCost])
   useEffect(() => { writeJSON('cp.eoq.storageCostPct', storageCostPct) }, [storageCostPct])
   useEffect(() => { writeJSON('cp.eoq.simStarted', simStarted) }, [simStarted])
+  useTrackParamChange('eoq', 'orderCost', orderCost)
+  useTrackParamChange('eoq', 'storageCostPct', storageCostPct)
+  useTrackParamChange('eoq', 'simStarted', simStarted)
 
   // --- Bridge-/Storage-Änderungen der EOQ-Parameter live übernehmen
   useEffect(() => {
     const load = () => {
       try {
-        // Admin-Kosten aus LS einlesen (falls von Kenny gesetzt)
+        // Admin-Kosten aus LS einlesen (falls vom Agenten gesetzt)
         const vAdmin = readJSON<number>('cp.eoq.adminCost')
         if (Number.isFinite(vAdmin as any)) setOrderCost(Number(vAdmin))
 
-        // Servicelevel aus LS einlesen (falls von Kenny gesetzt)
+        // Servicelevel aus LS einlesen (falls vom Agenten gesetzt)
         const vSL = readJSON<number>('cp.eoq.serviceLevelPct')
         if (Number.isFinite(vSL as any)) setServiceLevelPct(Number(vSL))
 
@@ -478,7 +399,7 @@ useEffect(() => {
       } catch {}
     }
 
-    // 1) eigenes Event der Bridge (AppKennyEventBridge feuert 'cp:eoq:param:changed')
+    // 1) eigenes Event der früheren Bridge (feuerte 'cp:eoq:param:changed')
     const onParam = () => load()
     window.addEventListener('cp:eoq:param:changed', onParam as any)
 
@@ -508,13 +429,9 @@ useEffect(() => {
   }, [])
 
 
-const storageRate = Math.max(0, (storageCostPct || 0) / 100)
-
-const [globalSimResult, setGlobalSimResult] = useState<SimulationApiResult | null>(null)
-const [globalSimLoading, setGlobalSimLoading] = useState(false)
-const [globalSimError, setGlobalSimError] = useState<string | null>(null)
-
-// ---- Mindest-Coverage-Policy (je ABC)
+  const storageRate = Math.max(0, (storageCostPct || 0) / 100)
+  
+  // ---- Mindest-Coverage-Policy (je ABC)
   type MinCovMode = 'coverage' | 'ltfactor'
   const [minCovMode, setMinCovMode] = useState<MinCovMode>(() => (readJSON<MinCovMode>('cp.eoq.minCov.mode') || 'coverage'))
   const [minCovA, setMinCovA] = useState<number>(() => Number(readJSON<number>('cp.eoq.minCov.A') ?? 0))
@@ -524,6 +441,10 @@ const [globalSimError, setGlobalSimError] = useState<string | null>(null)
   useEffect(()=>{ writeJSON('cp.eoq.minCov.A', minCovA) }, [minCovA])
   useEffect(()=>{ writeJSON('cp.eoq.minCov.B', minCovB) }, [minCovB])
   useEffect(()=>{ writeJSON('cp.eoq.minCov.C', minCovC) }, [minCovC])
+  useTrackParamChange('eoq', 'minCovMode', minCovMode)
+  useTrackParamChange('eoq', 'minCovA', minCovA)
+  useTrackParamChange('eoq', 'minCovB', minCovB)
+  useTrackParamChange('eoq', 'minCovC', minCovC)
 
   const classValue = (abc?: 'A'|'B'|'C') => abc === 'A' ? minCovA : abc === 'B' ? minCovB : abc === 'C' ? minCovC : 0
   const overrideSafety = (abc: 'A'|'B'|'C'|undefined, mu: number, lt: number) => {
@@ -533,90 +454,24 @@ const [globalSimError, setGlobalSimError] = useState<string | null>(null)
     return mu * lt * v                                     // v = Faktor*LT
   }
 
-  // ---- Tabelle kalkulieren
-type RowOut = {
-  sku: string
-  supplier?: string
-  abc?: 'A'|'B'|'C'
-    onHand: number
-    muPerDay: number
-    sigmaPerDay: number
-    leadTimeDays: number
-    unitCost: number
-    safetyStock: number
-    reorderPoint: number
-    eoqRounded: number
-    moq: number
-    increment: number
-    suggestedOrderQty: number
-    reorderNow: boolean
-    coverDays: number | null
-    lastDate?: string
-  }
-
-const rows: RowOut[] = useMemo(() => {
-    if (!abcRows.length || !simStarted) return []
-    const z = zFor((serviceLevelPct/100))
-    const K = Math.max(0, Number(orderCost) || 0)
-    const rowsOut: RowOut[] = []
-
-    for (const r of abcRows) {
-      if (supplierFilter && (r.supplier || '') !== supplierFilter) continue
-      if (abcFilter && (abcClassBySku[r.sku] || '') !== abcFilter) continue
-      if (skuFilter && r.sku !== skuFilter) continue   // Dropdown = exakte Auswahl
-
-      const sku = r.sku
-      const onHand = Number(r.stock) || 0
-      const unitCost = Number(r.price_unit) || 0
-      const ltDays = Math.max(1, Number(r.leadtime) || 1)
-      const moq = Number(r.moq) || 0
-      const inc = DEFAULT_ROUND_INC
-
-      const mu = Math.max(0, demandStats[sku]?.muPerDay || 0)
-      const sigma = Math.max(0, demandStats[sku]?.sigmaPerDay || 0)
-
-      const h = Math.max(0, storageRate) * unitCost
-      const D = mu * 365
-      const eoq = h > 0 ? Math.sqrt(Math.max(0, (2 * D * K) / h)) : 0
-      const eoqRounded = ceilToIncrement(Math.max(eoq, moq), inc)
-
-      // --- Safety: override pro Klasse (falls >0), sonst Standard
-      const abc = abcClassBySku[sku]
-      const safetyOverride = overrideSafety(abc, mu, ltDays)
-      const safety = safetyOverride != null ? safetyOverride : (z * sigma * Math.sqrt(ltDays))
-      const rop = mu * ltDays + safety
-
-      const target = rop + eoqRounded
-      const roqRaw = Math.max(0, target - onHand)
-      const roqMOQ = Math.max(roqRaw, moq)
-      const roq = ceilToIncrement(roqMOQ, inc)
-
-      const reorderNow = onHand <= rop
-      // FIX: strikter Filter – nur echte "Jetzt bestellen"-Fälle
-      if (onlyReorderNow && !reorderNow) continue
-
-      rowsOut.push({
-        sku,
-        supplier: r.supplier,
-        abc,
-        onHand,
-        muPerDay: mu,
-        sigmaPerDay: sigma,
-        leadTimeDays: ltDays,
-        unitCost,
-        safetyStock: safety,
-        reorderPoint: rop,
-        eoqRounded,
-        moq,
-        increment: inc,
-        suggestedOrderQty: reorderNow ? roq : 0,
-        reorderNow,
-        coverDays: mu > 0 ? onHand / mu : null,
-        lastDate: demandStats[sku]?.lastDate,
-      })
+  const rows: RowOut[] = useMemo(() => {
+    const context = {
+      abcRows,
+      simStarted,
+      orderCost,
+      supplierFilter,
+      abcFilter,
+      skuFilter,
+      abcClassBySku,
+      demandStats,
+      serviceLevelPct,
+      storageRate,
+      overrideSafety,
+      onlyReorderNow,
     }
-    return rowsOut.sort((a,b)=> a.sku.localeCompare(b.sku))
-  }, [abcRows, supplierFilter, abcFilter, skuFilter, onlyReorderNow, demandStats, serviceLevelPct, abcClassBySku, simStarted, orderCost, storageRate, minCovMode, minCovA, minCovB, minCovC, overrideSafety]) // fix: include overrideSafety so memo stays in sync
+    setOrdersComputationContext(context)
+    return computeOrdersTableRows(context)
+  }, [abcRows, supplierFilter, abcFilter, skuFilter, onlyReorderNow, demandStats, serviceLevelPct, abcClassBySku, simStarted, orderCost, storageRate, minCovMode, minCovA, minCovB, minCovC])
 
   // KPI
   const totals = useMemo(() => {
@@ -629,62 +484,78 @@ const rows: RowOut[] = useMemo(() => {
   useEffect(() => { if (rows.length) writeJSON('cp.eoq.results', rows) }, [rows])
 
   useEffect(() => {
-    if (!hydrated || rows.length === 0) {
-      setGlobalSimResult(null)
-      return
-    }
-    setGlobalSimLoading(true)
-    setGlobalSimError(null)
-    const controller = new AbortController()
+    void mirrorIngest('eoq', rows)
+  }, [rows])
 
-    const payload: Record<string, any> = {
-      policy: 'EOQ_ROP',
-      serviceLevel: serviceLevelPct / 100,
-      orderCost,
-      holdingCostRate: storageRate,
-      horizonDays: globalHorizon,
+  // ------- Global aggregated simulation (nutzt gleiche Safety-Logik) -------
+  const globalSim = useMemo(() => {
+    if (!hydrated || rows.length === 0) return { axis: [] as string[], data: [] as any[] }
+
+    let minDate: string | null = null
+    for (const r of rows) {
+      const m = dailyBySku.get(r.sku)
+      if (!m) continue
+      const first = Array.from(m.keys()).sort()[0]
+      if (first && (!minDate || first < minDate)) minDate = first
     }
-    const supplierIds = supplierFilter ? [supplierFilter] : undefined
-    const skuIds = rows.map((r) => r.sku)
-    if ((supplierIds && supplierIds.length) || skuIds.length) {
-      payload.filters = {
-        supplierIds,
-        skuIds: skuIds.length ? Array.from(new Set(skuIds)) : undefined,
+    const start = minDate || new Date().toISOString().slice(0, 10)
+
+    const H = Math.max(1, Math.min(120, globalHorizon))
+    const axis: string[] = []
+    let cur = start
+    for (let i = 0; i < H; i++) { axis.push(cur); cur = addDaysUTC(cur, 1) }
+
+    const z = zFor(serviceLevelPct / 100)
+    const totalUnits = Array(H).fill(0) as number[]
+    const totalEUR   = Array(H).fill(0) as number[]
+    const totalDem   = Array(H).fill(0) as number[]
+
+    for (const r of rows) {
+      let onHand = r.onHand
+      const lt = Math.max(1, r.leadTimeDays)
+      const eoqQ = Math.max(0, r.eoqRounded || 0)
+      const unitCost = Number(r.unitCost) || 0
+      const mu = Math.max(0, r.muPerDay || 0)
+      const sigma = Math.max(0, r.sigmaPerDay || 0)
+
+      const safetyOverride = overrideSafety(r.abc, mu, lt)
+      const safety = safetyOverride != null ? safetyOverride : (z * sigma * Math.sqrt(lt))
+      const rop = mu * lt + safety
+
+      const daily = dailyBySku.get(r.sku) || new Map<string, number>()
+      const arrivals: Record<number, number> = {}
+
+      for (let t = 0; t < H; t++) {
+        if (arrivals[t]) onHand += arrivals[t]
+        const day = axis[t]
+        const dem = (daily.get(day) ?? mu)
+
+        const shipped = Math.min(onHand, dem)
+        onHand -= shipped
+
+        let onOrder = 0
+        for (const [k, v] of Object.entries(arrivals)) if (Number(k) > t) onOrder += v
+
+        if (onHand + onOrder <= rop && eoqQ > 0) {
+          const eta = t + lt
+          if (eta < H) arrivals[eta] = (arrivals[eta] || 0) + eoqQ
+        }
+
+        totalUnits[t] += Math.max(0, onHand)
+        totalEUR[t]   += Math.max(0, onHand) * unitCost
+        totalDem[t]   += Math.max(0, dem)
       }
     }
 
-    fetch('/api/simulate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        const json = await res.json().catch(() => null)
-        if (!res.ok) throw new Error(json?.hint || json?.error || 'Simulation failed')
-        setGlobalSimResult(json as SimulationApiResult)
-      })
-      .catch((error: any) => {
-        if (error.name === 'AbortError') return
-        setGlobalSimError(error?.message || 'Simulation failed')
-        setGlobalSimResult(null)
-      })
-      .finally(() => {
-        setGlobalSimLoading(false)
-      })
-
-    return () => controller.abort()
-  }, [hydrated, rows, supplierFilter, serviceLevelPct, orderCost, storageRate, globalHorizon])
-
-  const globalTimeline = useMemo(() => {
-    if (!globalSimResult) return [] as Array<{ label: string; baselineOnHand: number; baselineOrder?: number; baselineStockout?: number }>
-    return globalSimResult.series.map((pt) => ({
-      label: pt.date || `Tag ${pt.day + 1}`,
-      baselineOnHand: pt.onHandEnd,
-      baselineOrder: pt.orderQty > 0 ? pt.onHandEnd : undefined,
-      baselineStockout: pt.stockoutUnits > 0 ? 0 : undefined,
+    const data = axis.map((date, i) => ({
+      date,
+      units: totalUnits[i],
+      eur: totalEUR[i],
+      cov: totalDem[i] > 0 ? totalUnits[i] / totalDem[i] : null,
     }))
-  }, [globalSimResult])
+
+    return { axis, data }
+  }, [hydrated, rows, dailyBySku, serviceLevelPct, globalHorizon, minCovMode, minCovA, minCovB, minCovC])
 
   // SKU Modal
   const [skuModal, setSkuModal] = useState<{ open: boolean; sku: string | null }>({ open: false, sku: null })
@@ -801,12 +672,12 @@ const rows: RowOut[] = useMemo(() => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {/* A-Klasse */}
             <div>
-              <label className="block text-xs text-white/60 mb-1">
-                A-Klasse ({minCovMode==='coverage' ? 'Tage' : '× LT'}) ·
-                <span className="ml-1 text-white/80">
-                  {minCovMode==='coverage'
-                    ? (hydrated ? Math.round(Math.max(0, Math.min(50, minCovA))) : 0)
-                    : (hydrated ? Math.max(0, Math.min(3.5, minCovA)).toFixed(1) : '0.0')}
+            <label className="block text-xs text-white/60 mb-1" suppressHydrationWarning>
+              A-Klasse ({minCovMode==='coverage' ? 'Tage' : '× LT'}) ·
+            <span className="ml-1 text-white/80">
+              {minCovMode==='coverage'
+                ? (hydrated ? Math.round(Math.max(0, Math.min(50, minCovA))) : 0)
+                : (hydrated ? Math.max(0, Math.min(3.5, minCovA)).toFixed(1) : '0.0')}
                 </span>
               </label>
               <input
@@ -823,12 +694,12 @@ const rows: RowOut[] = useMemo(() => {
 
             {/* B-Klasse */}
             <div>
-              <label className="block text-xs text-white/60 mb-1">
-                B-Klasse ({minCovMode==='coverage' ? 'Tage' : '× LT'}) ·
-                <span className="ml-1 text-white/80">
-                  {minCovMode==='coverage'
-                    ? (hydrated ? Math.round(Math.max(0, Math.min(50, minCovB))) : 0)
-                    : (hydrated ? Math.max(0, Math.min(3.5, minCovB)).toFixed(1) : '0.0')}
+            <label className="block text-xs text-white/60 mb-1" suppressHydrationWarning>
+              B-Klasse ({minCovMode==='coverage' ? 'Tage' : '× LT'}) ·
+            <span className="ml-1 text-white/80">
+              {minCovMode==='coverage'
+                ? (hydrated ? Math.round(Math.max(0, Math.min(50, minCovB))) : 0)
+                : (hydrated ? Math.max(0, Math.min(3.5, minCovB)).toFixed(1) : '0.0')}
                 </span>
               </label>
               <input
@@ -845,12 +716,12 @@ const rows: RowOut[] = useMemo(() => {
 
             {/* C-Klasse */}
             <div>
-              <label className="block text-xs text-white/60 mb-1">
-                C-Klasse ({minCovMode==='coverage' ? 'Tage' : '× LT'}) ·
-                <span className="ml-1 text-white/80">
-                  {minCovMode==='coverage'
-                    ? (hydrated ? Math.round(Math.max(0, Math.min(50, minCovC))) : 0)
-                    : (hydrated ? Math.max(0, Math.min(3.5, minCovC)).toFixed(1) : '0.0')}
+            <label className="block text-xs text-white/60 mb-1" suppressHydrationWarning>
+              C-Klasse ({minCovMode==='coverage' ? 'Tage' : '× LT'}) ·
+            <span className="ml-1 text-white/80">
+              {minCovMode==='coverage'
+                ? (hydrated ? Math.round(Math.max(0, Math.min(50, minCovC))) : 0)
+                : (hydrated ? Math.max(0, Math.min(3.5, minCovC)).toFixed(1) : '0.0')}
                 </span>
               </label>
               <input
@@ -927,48 +798,62 @@ const rows: RowOut[] = useMemo(() => {
                   key={p}
                   type="button"
                   onClick={() => setGlobalHorizon(p)}
-                  className={'px-3 py-1.5 rounded-xl text-sm font-medium transition ' + (globalHorizon === p
-                    ? 'bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] text-white shadow-[0_8px_24px_-10px_rgba(130,77,255,0.8)]'
-                    : 'bg-white/10 text-white/70 hover:bg-white/15')}
+                  className={
+                    'px-3 py-1.5 rounded-xl text-sm font-medium transition ' +
+                    (globalHorizon === p
+                      ? 'bg-gradient-to-r from-[#824DFF] to-[#AA7BFF] text-white shadow-[0_8px_24px_-10px_rgba(130,77,255,0.8)]'
+                      : 'bg-white/10 text-white/70 hover:bg-white/15')
+                  }
                 >
                   {p} Tage
                 </button>
               ))}
+
+              <select
+                value={globalMode}
+                onChange={(e) => setGlobalMode(e.target.value as any)}
+                className="rounded-xl bg-white/10 text-white px-3 py-1.5 text-sm ring-1 ring-white/15 focus:outline-none focus:ring-2 focus:ring-[#824DFF]"
+              >
+                <option value="units" className="bg-[#0b0b10] text-white">Bestand (Units)</option>
+                <option value="eur"   className="bg-[#0b0b10] text-white">Bestand (EUR)</option>
+                <option value="coverage" className="bg-[#0b0b10] text-white">Coverage (Tage)</option>
+              </select>
             </div>
           </div>
 
           <div className="h-[340px] w-full">
-            {globalSimLoading ? (
-              <div className="flex h-full items-center justify-center text-white/60 text-sm">Simulation läuft…</div>
-            ) : (
-              <ResponsiveContainer>
-                <LineChart data={globalTimeline} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
-                  <XAxis dataKey="label" tick={{ fill: 'rgba(255,255,255,0.7)', fontSize: 12 }} minTickGap={24} />
-                  <YAxis tick={{ fill: 'rgba(255,255,255,0.7)', fontSize: 12 }} />
-                  <Tooltip
-                    contentStyle={{ background: 'rgba(15,15,20,0.95)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, color: 'white' }}
-                    formatter={(value: any, name: any) => [`${Number(value).toFixed(1)} Stk`, name]}
-                  />
-                  <Legend />
-                  <Line type="monotone" dataKey="baselineOnHand" name="On-Hand" stroke="#8B5CF6" strokeWidth={2} dot={false} />
-                  <Scatter name="Orders" dataKey="baselineOrder" fill="#FACC15" shape="triangle" />
-                  <Scatter name="Stockouts" dataKey="baselineStockout" fill="#F43F5E" shape="circle" />
-                </LineChart>
-              </ResponsiveContainer>
-            )}
+            <ResponsiveContainer>
+              <LineChart data={globalSim.data} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
+                <XAxis dataKey="date" tick={{ fill: 'rgba(255,255,255,0.7)', fontSize: 12 }} minTickGap={24} />
+                <YAxis
+                  tick={{ fill: 'rgba(255,255,255,0.7)', fontSize: 12 }}
+                  allowDecimals
+                  domain={globalMode === 'coverage' ? [0, 'auto'] : [0, 'auto']}
+                />
+                <Tooltip
+                  contentStyle={{ background: 'rgba(15,15,20,0.95)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, color: 'white' }}
+                  labelFormatter={(v) => `Datum: ${fmtDateDE(String(v))}`}
+                  formatter={(val: any) => {
+                    const n = Number(val)
+                    if (globalMode === 'eur') return [fmtEuro(n), 'Bestand (EUR)']
+                    if (globalMode === 'coverage') return [
+                      Number.isFinite(n) ? `${n.toLocaleString('de-DE',{maximumFractionDigits:1,minimumFractionDigits:1})} Tage` : '–',
+                      'Coverage (Tage)'
+                    ]
+                    return [fmt(n), 'Bestand (Units)']
+                  }}
+                />
+                <Legend />
+                {globalMode === 'units'    && <Line type="monotone" dataKey="units" name="Bestand (Units)" dot={false} strokeWidth={2} />}
+                {globalMode === 'eur'      && <Line type="monotone" dataKey="eur"   name="Bestand (EUR)"   dot={false} strokeWidth={2} />}
+                {globalMode === 'coverage' && <Line type="monotone" dataKey="cov"   name="Coverage (Tage)" dot={false} strokeWidth={2} />}
+              </LineChart>
+            </ResponsiveContainer>
           </div>
 
-          {globalSimError && !globalSimLoading && (
-            <div className="text-sm text-white/60 mt-3">{globalSimError}</div>
-          )}
-          {globalSimResult && (
-            <div className="mt-4 flex flex-wrap gap-3 text-xs text-white/70">
-              <span className="rounded-full bg-white/10 px-3 py-1">Fill Rate {(globalSimResult.kpis.fillRate * 100).toFixed(1)} %</span>
-              <span className="rounded-full bg-white/10 px-3 py-1">Safety Stock {globalSimResult.kpis.safetyStock.toFixed(1)}</span>
-              <span className="rounded-full bg-white/10 px-3 py-1">Backorders {globalSimResult.kpis.expectedBackorders.toFixed(1)}</span>
-              <span className="rounded-full bg-white/10 px-3 py-1">ROP {globalSimResult.meta.reorderPointUsed.toFixed(1)}</span>
-            </div>
+          {globalSim.data.length === 0 && (
+            <div className="text-sm text-white/60 mt-3">Keine Daten für die aktuelle Filterung.</div>
           )}
         </div>
       )}
@@ -1013,7 +898,9 @@ const rows: RowOut[] = useMemo(() => {
                     <Td align="right">{fmt(r.eoqRounded)}</Td>
                     <Td align="right">{fmt(r.moq)}</Td>
                     <Td align="right">{fmt(r.increment)}</Td>
-                    <Td align="right" className={r.suggestedOrderQty>0? 'text-white':'text-white/50'}>{fmt(r.suggestedOrderQty)}</Td>
+                    <Td align="right">
+                      <span className={r.suggestedOrderQty > 0 ? 'text-white' : 'text-white/50'}>{fmt(r.suggestedOrderQty)}</span>
+                    </Td>
                     <Td align="right">{r.coverDays==null? '–' : r.coverDays===Infinity? '∞' : fmt(r.coverDays,1)}</Td>
                     <Td>{r.lastDate || '–'}</Td>
                     <Td>{r.reorderNow ? <span className="px-2 py-0.5 rounded bg-[#ef4444]/20 text-[#ef4444]">JA</span> : <span className="px-2 py-0.5 rounded bg-white/10 text-white/70">nein</span>}</Td>
@@ -1055,15 +942,12 @@ const rows: RowOut[] = useMemo(() => {
   )
 }
 
-type SimulationApiResult = EngineSimulationResult & { params: SimulationParams; source?: { skuId?: string; supplierId?: string; aggregate?: boolean } }
-
 // ---------------- Small UI bits ----------------
 function Th({ children, align }: { children: React.ReactNode; align?: 'left'|'right'|'center' }) {
   return <th className={`px-2 py-2 text-xs font-semibold ${align==='right'?'text-right':'text-left'}`}>{children}</th>
 }
-function Td({ children, align, className }: { children: React.ReactNode; align?: 'left'|'right'|'center'; className?: string }) {
-  const base = `px-2 py-2 ${align==='right' ? 'text-right' : ''}`;
-  return <td className={`${base} ${className ?? ''}`.trim()}>{children}</td> // fix: allow optional className passthrough
+function Td({ children, align }: { children: React.ReactNode; align?: 'left'|'right'|'center' }) {
+  return <td className={`px-2 py-2 ${align==='right'?'text-right':''}`}>{children}</td>
 }
 function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -1114,6 +998,7 @@ function SkuModal({
     : null
   const safety = safetyOverride != null ? safetyOverride : (z * Math.max(0,lastStats.sigmaPerDay||0) * Math.sqrt(ltDays))
 
+
   // Axis ab frühestem Datum der täglichen Reihe
   const axis = useMemo(() => {
     let min: string | null = null
@@ -1122,7 +1007,10 @@ function SkuModal({
     const H = Math.max(15, Math.min(120, period))
     const out: string[] = []
     let cur = start
-    for (let i=0;i<H;i++){ out.push(cur); cur = addDays(cur, 1) }
+    for (let i = 0; i < H; i++) {
+      out.push(cur)
+      cur = addDaysUTC(cur, 1)
+    }
     return out
   }, [daily, period])
 

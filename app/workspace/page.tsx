@@ -50,8 +50,6 @@ const TOOLS = [
   { href: '/forecast', label: 'Forecasting' },
   { href: '/abc', label: 'Stock-ABC & Coverage' },
   { href: '/eoq', label: 'EOQ & Reorder' },
-  { href: '/what-if', label: 'What-If Studio' },
-  { href: '/service', label: 'Service & NWC' },
 ]
 
 function uuid() {
@@ -343,12 +341,12 @@ export default function WorkspacePage() {
       <div className="text-white">
         <header className="mb-8 flex flex-col gap-2">
           <h1 className="text-3xl font-semibold tracking-tight">Workspace</h1>
-          <p className="text-white/60">Verbinde deine Daten, um Kenny starten zu lassen.</p>
+          <p className="text-white/60">Verbinde deine Daten, damit der Agent startklar ist, sobald er wieder aktiv ist.</p>
         </header>
         <div className="rounded-3xl border border-white/10 bg-gradient-to-br from-white/5 to-white/[0.02] p-10 text-center">
           <h2 className="text-2xl font-semibold text-white mb-2">Noch keine Daten geladen</h2>
           <p className="text-white/60 mb-6">
-            Lade deine Excel/CSV-Datei hoch oder aktiviere einen Connector, damit Kenny Forecasts und Bestellvorschläge erzeugen kann.
+            Lade deine Excel/CSV-Datei hoch oder aktiviere einen Connector, um vorbereitet zu sein, wenn der Agent wieder Forecasts und Bestellvorschläge liefert.
           </p>
           <div className="flex justify-center gap-4">
             <Link
@@ -374,8 +372,8 @@ export default function WorkspacePage() {
       <header className="mb-8 flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-3xl font-semibold tracking-tight">Workspace (Kenny)</h1>
-            <p className="text-white/60">Chat links · Insights rechts. Kenny analysiert und steuert deine Supply Chain.</p>
+            <h1 className="text-3xl font-semibold tracking-tight">Workspace</h1>
+            <p className="text-white/60">Chat links · Insights rechts. Der ChainPilot Agent analysiert und steuert deine Supply Chain (aktuell deaktiviert).</p>
           </div>
           <button
             type="button"
@@ -409,7 +407,7 @@ export default function WorkspacePage() {
                   }`}
                 >
                   <div className="text-xs uppercase tracking-wide text-white/40">
-                    {msg.role === 'user' ? 'You' : 'Kenny'}
+                    {msg.role === 'user' ? 'You' : 'Agent'}
                   </div>
                   <div className="mt-1 whitespace-pre-line text-sm leading-relaxed">{msg.text}</div>
                 </div>
@@ -443,7 +441,7 @@ export default function WorkspacePage() {
                 type="text"
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
-                placeholder="Frag Kenny z. B. nach Kapitalbindung oder Bestellmengen…"
+                placeholder="Der Agent ist aktuell deaktiviert. Bald kannst du hier wieder Fragen stellen…"
                 className="flex-1 rounded-2xl border border-white/10 bg-black/60 px-4 py-3 text-sm text-white placeholder:text-white/40 focus:border-[#8B5CF6] focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/40"
                 disabled={busy}
               />
@@ -566,7 +564,7 @@ export default function WorkspacePage() {
           <div className="space-y-6">
             {memoizedVisuals.length ? memoizedVisuals : (
               <div className="rounded-3xl border border-white/10 bg-white/5 p-6 text-sm text-white/60">
-                Kennzahlen und Charts erscheinen hier, sobald Kenny Insights gefunden hat.
+                Kennzahlen und Charts erscheinen hier, sobald der Agent wieder Insights liefern kann.
               </div>
             )}
           </div>

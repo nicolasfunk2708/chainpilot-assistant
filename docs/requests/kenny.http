@@ -1,0 +1,38 @@
+### Status
+GET http://localhost:3000/api/kenny/status
+
+### ABC Overview
+POST http://localhost:3000/api/kenny/simulate
+Content-Type: application/json
+
+{ "kind": "abc_overview" }
+
+### Capital at Risk (alias optimize_capital)
+POST http://localhost:3000/api/kenny/simulate
+Content-Type: application/json
+
+{ "kind": "optimize_capital", "topN": 10 }
+
+### Coverage Window
+POST http://localhost:3000/api/kenny/simulate
+Content-Type: application/json
+
+{ "kind": "coverage_window", "sku": "SKU-123", "days": 30 }
+
+### OOS Risk
+POST http://localhost:3000/api/kenny/simulate
+Content-Type: application/json
+
+{ "kind": "oos_risk", "sku": "SKU-123", "days": 30, "runs": 500 }
+
+### Orders Due Today (simulate)
+POST http://localhost:3000/api/kenny/simulate
+Content-Type: application/json
+
+{ "kind": "orders_due_today" }
+
+### Export Orders Today (CSV)
+POST http://localhost:3000/api/kenny/export/orders
+Content-Type: application/json
+
+{ "todayOnly": true }

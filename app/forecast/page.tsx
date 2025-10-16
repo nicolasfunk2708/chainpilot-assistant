@@ -10,6 +10,8 @@ import type { SharedParams } from '@/lib/sharedParams'
 import { recalculateForecast } from '@/lib/forecastSync'
 import { exportForecastCsv } from '@/lib/export'
 import Link from 'next/link'
+import { mirrorIngest, trackParam } from '@/lib/kenny/mirror'
+import { onCommand } from '@/lib/agent/bus'
 import {
   ComposedChart,
   Line,
@@ -571,6 +573,16 @@ function residualStd(actual: number[], fitted: number[]) {
   return Math.sqrt(Math.max(0, varr))
 }
 
+function useTrackParamChange<T>(page: string, param: string, value: T) {
+  const prevRef = useRef<T>(value)
+  useEffect(() => {
+    const prev = prevRef.current
+    if (Object.is(prev, value)) return
+    trackParam(page, param, prev, value)
+    prevRef.current = value
+  }, [page, param, value])
+}
+
 // =============================================
 // Component
 // =============================================
@@ -616,6 +628,20 @@ export default function ForecastPage() {
   const [alpha, setAlpha] = useState<number>(savedUIRef.current?.alpha ?? 0.3)
   const [beta, setBeta] = useState<number>(savedUIRef.current?.beta ?? 0.1)
   const [gamma, setGamma] = useState<number>(savedUIRef.current?.gamma ?? 0.1)
+
+  useTrackParamChange('forecast', 'forecastMethod', method)
+  useTrackParamChange('forecast', 'horizon', horizon)
+  useTrackParamChange('forecast', 'coverageDays', coverageDays)
+  useTrackParamChange('forecast', 'supplierFilter', supplier)
+  useTrackParamChange('forecast', 'skuQuery', skuQuery)
+  useTrackParamChange('forecast', 'fromDate', fromDate)
+  useTrackParamChange('forecast', 'toDate', toDate)
+  useTrackParamChange('forecast', 'quantP50', quantP50)
+  useTrackParamChange('forecast', 'showFan', showFan)
+  useTrackParamChange('forecast', 'maWindow', maWindow)
+  useTrackParamChange('forecast', 'alpha', alpha)
+  useTrackParamChange('forecast', 'beta', beta)
+  useTrackParamChange('forecast', 'gamma', gamma)
 
   const [recalcBusy, setRecalcBusy] = useState(false)
   const [recalcNotice, setRecalcNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
@@ -690,6 +716,21 @@ export default function ForecastPage() {
     writeSharedParams({ coverageDays })
   }, [coverageDays, sharedHydrated])
 
+  useEffect(() => {
+    return onCommand(evt => {
+      if (evt.type === 'setFilter' && evt.page === 'forecast') {
+        if (evt.filter?.supplier !== undefined) setSupplier(evt.filter.supplier ?? '')
+        if (evt.filter?.coverageDays) setCoverageDays(evt.filter.coverageDays)
+        if (evt.filter?.sku) setSkuQuery(evt.filter.sku)
+        if (evt.filter?.method) setMethod(evt.filter.method)
+        if (evt.filter?.horizon) setHorizon(evt.filter.horizon)
+      }
+      if (evt.type === 'selectSKU' && evt.page === 'forecast') {
+        setSkuQuery(evt.sku)
+      }
+    })
+  }, [])
+
   // Load strictly from cp.forecast.*
   const loadAll = () => {
     const tsLS = readJSON<TsRow[]>('cp.forecast.timeseries') || []
@@ -704,12 +745,14 @@ export default function ForecastPage() {
     const fm = (fmLS?.granularity && fmLS?.count) ? fmLS : inferMetaFromTs(ts, fmLS)
 
     setRows(ts); setMeta(fm); setReady(rd); setRawRows(rr); setMapping(mp)
+    void mirrorIngest('forecast', ts)
   }
   useEffect(() => {
     loadAll()
     const onReady = () => loadAll()
     const onCleared = () => {
       setRows([]); setMeta({}); setReady({}); setRawRows([]); setMapping(null)
+      void mirrorIngest('forecast', [])
       // UI bleibt bewusst erhalten (persistiert)
     }
     window.addEventListener('cp:forecast:ready', onReady as any)
@@ -1162,7 +1205,7 @@ export default function ForecastPage() {
   }
 
   // ===================== 🔁 2-WAY SYNC MIT KENNY / ANDEREN PAGES =====================
-  // - Eingehend: reagiert auf externe Änderungen an cp.forecast.config (Kenny/EOQ)
+  // - Eingehend: reagiert auf externe Änderungen an cp.forecast.config (Agent/EOQ)
   // - Ausgehend: schreibt jede lokale Param-Änderung zurück nach cp.forecast.config (+ Event)
   //   => verhindert Echo-Loops via Guard-Flag & Gleichheitscheck
 

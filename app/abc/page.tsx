@@ -20,6 +20,8 @@ import {
   Cell,
 } from 'recharts'
 import { readSharedParams, writeSharedParams, subscribeSharedParams } from '@/lib/sharedParams'
+import { mirrorIngest, trackParam } from '@/lib/kenny/mirror'
+import { onCommand } from '@/lib/agent/bus'
 
 type RawRow = Record<string, any>
 export type Mapping = {
@@ -221,6 +223,16 @@ function buildEOQExport(abcRows: CanonRow[], mapping: Mapping) {
   return { rows, map }
 }
 
+function useTrackParamChange<T>(page: string, param: string, value: T) {
+  const prevRef = useRef<T>(value)
+  useEffect(() => {
+    const prev = prevRef.current
+    if (Object.is(prev, value)) return
+    trackParam(page, param, prev, value)
+    prevRef.current = value
+  }, [page, param, value])
+}
+
 export default function ABCPage() {
   const [rawRows, setRawRows] = useState<RawRow[]>([])
   const [mapping, setMapping] = useState<Mapping | null>(null)
@@ -234,6 +246,9 @@ export default function ABCPage() {
   })
   const [isHydrated, setIsHydrated] = useState(false)
   const [readyFlag, setReadyFlag] = useState<boolean>(() => (typeof window !== 'undefined' ? hasReadyFlag() : false))
+
+  useTrackParamChange('abc', 'thresholdA', aPct)
+  useTrackParamChange('abc', 'thresholdB', bPct)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
 
@@ -383,7 +398,26 @@ export default function ABCPage() {
     return { A: mk('A'), B: mk('B'), C: mk('C') }
   }, [abcRows])
 
-  // 👉 Maschinenlesbare ABC-Zusammenfassung für Kenny
+  const coverageRows = useMemo(
+    () =>
+      abcRows.map((r) => {
+        const demand = Number(r.demand) || 0
+        const stock = Number(r.stock) || 0
+        const coverage = demand > 0 ? stock / demand : 0
+        return { sku: r.sku, coverage_days: coverage }
+      }),
+    [abcRows]
+  )
+
+  useEffect(() => {
+    void mirrorIngest('abc', readyFlag ? abcRows : [])
+  }, [abcRows, readyFlag])
+
+  useEffect(() => {
+    void mirrorIngest('coverage', readyFlag ? coverageRows : [])
+  }, [coverageRows, readyFlag])
+
+  // 👉 Maschinenlesbare ABC-Zusammenfassung für den ChainPilot Agent
   useEffect(() => {
     if (!mapping || !readyFlag || abcRows.length === 0) return
     const summary = {
@@ -412,6 +446,8 @@ export default function ABCPage() {
   const [hoverIdxB, setHoverIdxB] = useState<number | null>(null)
   const [hoverIdxC, setHoverIdxC] = useState<number | null>(null)
 
+  useTrackParamChange('abc', 'classFilter', filterClass)
+
   const displayRows = useMemo(() => (filterClass ? abcRows.filter((r) => r.cls === filterClass) : abcRows), [abcRows, filterClass])
 
   const coerceAbc = (value: unknown): 'A' | 'B' | 'C' | null => {
@@ -439,6 +475,17 @@ export default function ABCPage() {
     if (!sharedHydrated) return
     writeSharedParams({ abcFilter: filterClass ?? null })
   }, [filterClass, sharedHydrated])
+
+  useEffect(() => {
+    return onCommand(evt => {
+      if (evt.type === 'setFilter' && evt.page === 'abc') {
+        if (evt.filter?.abc) setFilterClass(evt.filter.abc)
+      }
+      if (evt.type === 'selectSKU' && evt.page === 'abc') {
+        setFilterClass(null)
+      }
+    })
+  }, [])
 
   function storeThresholds() {
     saveJSON('cp.abc.thresholds', { A: aPct, B: bPct })
@@ -515,7 +562,7 @@ export default function ABCPage() {
           <div className="rounded-3xl border border-amber-400/20 bg-amber-400/5 p-6 text-amber-200 mb-8">
             <div className="font-semibold mb-1">Keine Daten gefunden</div>
             <div className="text-sm opacity-90">
-              Lade bitte ein Dataset hoch und führe das Mapping durch. Sobald die Analyse bereit ist, meldet sich Kenny (oder öffne sie über die
+              Lade bitte ein Dataset hoch und führe das Mapping durch. Sobald die Analyse bereit ist, meldet sich der ChainPilot Agent (oder öffne sie über die
               Sidebar).
             </div>
           </div>

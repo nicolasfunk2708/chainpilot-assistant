@@ -1,13 +1,12 @@
 // =============================================
-// components/ChatHero.tsx – Chat UI, jetzt mit Kenny-Agent (useAgent)
+// components/ChatHero.tsx – Chat UI als No-Op-Hülle
 // - UI bleibt: Intro, Nudge, Ghost-Reveal, Reset
-// - send(): ruft useAgent().run(prompt) statt /api/assistant
-// - summary erscheint in der Bubble; Kommandos werden vom AgentProvider dispatcht
+// - send(): zeigt Hinweis, dass der Agent deaktiviert ist
 // =============================================
 'use client'
 
 import React, { useEffect, useRef, useState } from 'react'
-import { useAgent } from '@/components/AgentProvider'
+import { useAgent } from '@/components/agents/NoopAgentProvider'
 
 const APPEAR_DELAY = 150        // ms: sanftes Einblenden der Card
 const FAKE_BUFFER_MS = 3000     // ms: Heartbeat-Buffer
@@ -70,7 +69,7 @@ function Typewriter({
 export type Msg = { role: 'user' | 'assistant'; content: string }
 
 export default function ChatHero() {
-  const { run } = useAgent()
+  const { send: noopSend } = useAgent()
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -194,7 +193,7 @@ export default function ChatHero() {
   }, [history.length])
 
   const intro =
-    "Hi, ich bin Kenny. Lade eine CSV/XLSX hoch – ich helfe beim Mapping, ABC & EOQ und zeige dir schnelle Hebel für Service & Kapital."
+    'Hi, hier findest du den ChainPilot Agent. Aktuell ist der Assistent deaktiviert – wir informieren dich, sobald er wieder aktiv ist.'
 
   // persist letzte Antwort in sessionStorage
   function persistLastAnswer(lastAssistant: string, lastUser?: string) {
@@ -272,12 +271,9 @@ export default function ChatHero() {
       setIsStreaming(true)
       setAssistantStream('')
 
-      // 👉 neuer Weg: Agent aufrufen (kontextreich); Commands werden automatisch gebridged
-      const res = await run(text, { sessionId })
-      const summary = res?.summary?.trim()
-      const reply = summary && summary.length > 0
-        ? summary
-        : 'Okay – ich habe deine Anfrage ausgeführt bzw. vorbereitet.'
+      // No-Op: Kontext senden (keine Antwort vom Backend)
+      await noopSend(text)
+      const reply = 'Der ChainPilot Agent ist aktuell deaktiviert.'
 
       // Single-Answer-Mode: nur letzte Antwort behalten
       setGhostAnswer(lastAssistant)
@@ -287,7 +283,7 @@ export default function ChatHero() {
       animateAnswer(reply)
       scrollToEnd()
     } catch (error) { // fix: log and handle gracefully
-      const msg = 'Sorry — Kenny ist gerade nicht erreichbar.'
+      const msg = 'Sorry — der Agent ist aktuell deaktiviert.'
       setAssistantStream(msg)
       setHistory([{ role: 'assistant', content: msg }])
       persistLastAnswer(msg)
@@ -349,7 +345,7 @@ export default function ChatHero() {
           </div>
           <div>
             <div className="text-sm font-medium">ChainPilot Assistant</div>
-            <div className="text-xs text-white/50">Kenny</div>
+            <div className="text-xs text-white/50">Agent deaktiviert</div>
           </div>
         </div>
         {/* Reset bleibt funktional identisch (nur Style) */}
